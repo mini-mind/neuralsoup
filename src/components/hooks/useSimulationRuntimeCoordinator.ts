@@ -1,6 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import type { AgentIR, WorldRegistry } from '../../domain/brain';
-import { summarizeAgentIR } from '../../domain/brain';
+import { summarizeMatrixDocument, type MatrixAgentDocument, type WorldRegistry } from '../../domain/brain';
 import type { SimulationLifecycleState } from '../../engine/SimulationEngine';
 import type { RuntimeInstallReceipt } from '../SimulationCanvas';
 import type { AgentRuntimeActivitySnapshot, AgentRuntimeStatus } from '../../types/agentRuntime';
@@ -13,31 +12,31 @@ const INITIAL_STATS: SimulationState['stats'] = {
   neuralState: { motivation: 0, stress: 0, homeostasis: 0.5 },
 };
 
-const normalizeAgentForCompare = (agent: AgentIR): AgentIR => ({
-  ...agent,
+const normalizeDocumentForCompare = (document: MatrixAgentDocument): MatrixAgentDocument => ({
+  ...document,
   metadata: {
-    ...agent.metadata,
+    ...document.metadata,
     updatedAt: '',
   },
 });
 
-const createRuntimeInstallRequestKey = (agent: AgentIR): string =>
-  JSON.stringify(normalizeAgentForCompare(agent));
+const createRuntimeInstallRequestKey = (document: MatrixAgentDocument): string =>
+  JSON.stringify(normalizeDocumentForCompare(document));
 
 const createInitialAgentRuntimeStatus = (
-  agent: AgentIR,
-  worldRegistry: WorldRegistry
+  document: MatrixAgentDocument,
+  _worldRegistry: WorldRegistry
 ): AgentRuntimeStatus => ({
   state: 'applied',
-  appliedSummary: summarizeAgentIR(agent, worldRegistry),
+  appliedSummary: summarizeMatrixDocument(document),
   issues: [],
   message: null,
 });
 
 interface UseSimulationRuntimeCoordinatorOptions {
-  initialAgentDocument: AgentIR;
+  initialAgentDocument: MatrixAgentDocument;
   worldRegistry: WorldRegistry;
-  currentAgentDocument: AgentIR;
+  currentAgentDocument: MatrixAgentDocument;
 }
 
 export const useSimulationRuntimeCoordinator = ({
@@ -51,7 +50,7 @@ export const useSimulationRuntimeCoordinator = ({
   const [resetToken, setResetToken] = useState(0);
   const [stats, setStats] = useState<SimulationState['stats']>(INITIAL_STATS);
   const [runtimeInstallRequest, setRuntimeInstallRequest] =
-    useState<AgentIR>(initialAgentDocument);
+    useState<MatrixAgentDocument>(initialAgentDocument);
   const [agentRuntimeStatus, setAgentRuntimeStatus] = useState<AgentRuntimeStatus>(() =>
     createInitialAgentRuntimeStatus(initialAgentDocument, worldRegistry)
   );

@@ -8,10 +8,16 @@ import { SimulationSession } from '../../src/runtime/SimulationSession';
 import {
   type WorldControlCommand,
 } from '../../src/domain/world';
-import { compileAgentIR, createAgentProgramRuntimeState, stepAgentProgram, type AgentIR } from '../../src/domain/brain';
+import {
+  compileMatrixDocument,
+  createMatrixProgramRuntimeState,
+  stepMatrixProgram,
+  summarizeMatrixDocument,
+  type MatrixAgentDocument,
+} from '../../src/domain/brain';
 import {
   VISION_ACTION_HOST_PROFILE,
-  createVisionActionSeedAgentIR,
+  createVisionActionSeedAgentDocument,
   createVisionActionCommandApplier,
   createVisionActionInputSignalProvider,
   createVisionActionOutputAdapter,
@@ -42,12 +48,20 @@ const createSimulationSession = (
     worldManager: new WorldManager(1600, 1200),
     collisionDetector: new CollisionDetector(),
     worldRegistry: WORLD_REGISTRY,
-    createInitialAgentIR: (visionCells) => createVisionActionSeedAgentIR(visionCells, '默认 Agent'),
-    reconcileAgentIRToWorld: VISION_ACTION_HOST_PROFILE.reconcileAgentIR,
+    createInitialAgentDocument: (visionCells) => createVisionActionSeedAgentDocument(visionCells, '默认 Agent'),
+    reconcileAgentDocumentToWorld: VISION_ACTION_HOST_PROFILE.reconcileAgentDocument,
   });
 
-const createSeedAgentForSession = (session: SimulationSession): AgentIR =>
-  createVisionActionSeedAgentIR(expectMainAgent(session).visionCells.length, '默认 Agent');
+const createSeedDocumentForSession = (session: SimulationSession): MatrixAgentDocument =>
+  createVisionActionSeedAgentDocument(expectMainAgent(session).visionCells.length, '默认 Agent');
+
+/** 同步置换节点顺序：两张矩阵按同一置换重排行列，结构语义不变。 */
+const permuteDocumentNodes = (document: MatrixAgentDocument, permutation: number[]): MatrixAgentDocument => ({
+  ...document,
+  nodes: permutation.map((index) => document.nodes[index]),
+  chem: permutation.map((rowIndex) => permutation.map((colIndex) => document.chem[rowIndex][colIndex])),
+  gap: permutation.map((rowIndex) => permutation.map((colIndex) => document.gap[rowIndex][colIndex])),
+});
 
 type LegacyVisualInputAgent = Agent & {
   visualInput?: number[];
@@ -84,6 +98,15 @@ function createVisionCells(
     closestDistance: Infinity,
   }));
 }
+
+const createWhiteVisionInputMap = (visionCellCount: number): Record<string, number> =>
+  Object.fromEntries(
+    Array.from({ length: visionCellCount }).flatMap((_cell, cellIndex) => [
+      [`vision.R.${cellIndex}`, 1],
+      [`vision.G.${cellIndex}`, 1],
+      [`vision.B.${cellIndex}`, 1],
+    ])
+  );
 
 test('keyboard policy moves forward and cancels opposite turns', () => {
   const controller = new AgentController(
@@ -159,8 +182,8 @@ test('simulation session keeps main-agent runtime status aligned across mode swi
     worldManager: new WorldManager(1600, 1200),
     collisionDetector: new CollisionDetector(),
     worldRegistry: WORLD_REGISTRY,
-    createInitialAgentIR: (visionCells) => createVisionActionSeedAgentIR(visionCells, '默认 Agent'),
-    reconcileAgentIRToWorld: VISION_ACTION_HOST_PROFILE.reconcileAgentIR,
+    createInitialAgentDocument: (visionCells) => createVisionActionSeedAgentDocument(visionCells, '默认 Agent'),
+    reconcileAgentDocumentToWorld: VISION_ACTION_HOST_PROFILE.reconcileAgentDocument,
   });
 
   session.initialize();
@@ -176,20 +199,17 @@ test('simulation session keeps main-agent runtime status aligned across mode swi
   assert.equal(expectMainAgent(session).visionCells.length, 24);
   runtimeStatus = session.getAgentRuntimeStatus();
   assert.equal(runtimeStatus.state, 'applied');
-  assert.deepEqual(runtimeStatus.appliedSummary, {
-    inputSignalCount: 108,
-    outputSignalCount: 3,
-    neuronCount: 2,
-    connectionCount: 76,
-    leafLinkCount: 76,
-  });
+  assert.deepEqual(runtimeStatus.appliedSummary, summarizeMatrixDocument(createVisionActionSeedAgentDocument(24)));
+  assert.equal(runtimeStatus.appliedSummary.inputSignalCount, 72);
+  assert.equal(runtimeStatus.appliedSummary.chemEdgeCount, 76);
 
   session.setControlMode('snn');
   session.updateAgentParameters({ visionCells: 18 });
   assert.equal(expectMainAgent(session).visionCells.length, 18);
   runtimeStatus = session.getAgentRuntimeStatus();
   assert.equal(runtimeStatus.state, 'applied');
-  assert.equal(runtimeStatus.appliedSummary.inputSignalCount, 108);
+  assert.deepEqual(runtimeStatus.appliedSummary, summarizeMatrixDocument(createVisionActionSeedAgentDocument(18)));
+  assert.equal(runtimeStatus.appliedSummary.inputSignalCount, 54);
 
   const agent = createAgent({
     id: mainAgent.id,
@@ -224,24 +244,24 @@ test('default world action adapter consumes bound runtime command kinds', () => 
   session.setControlMode('snn');
   const mainAgent = expectMainAgent(session);
 
-  const program = compileAgentIR(createSeedAgentForSession(session), WORLD_REGISTRY);
-  const result = stepAgentProgram(
-    program,
-    Object.fromEntries(mainAgent.visionCells.flatMap((_cell, cellIndex) => [
-      [`vision.R.${cellIndex}`, 1],
-      [`vision.G.${cellIndex}`, 1],
-      [`vision.B.${cellIndex}`, 1],
-    ])) as Record<string, number>,
-    createAgentProgramRuntimeState(program),
-    1,
-    1
-  );
+  const program = compileMatrixDocument(createSeedDocumentForSession(session), WORLD_REGISTRY);
+  let state = createMatrixProgramRuntimeState(program);
+  let latchedMoveForward = false;
+  for (let tick = 0; tick < 500; tick += 1) {
+    const result = stepMatrixProgram(program, createWhiteVisionInputMap(mainAgent.visionCells.length), state, 1 / 1000, tick);
+    state = result.runtimeState;
+    if ((result.outputsByTarget['action.move-forward'] ?? 0) > 0.5) {
+      latchedMoveForward = true;
+      break;
+    }
+  }
 
-  assert.equal(typeof result.outputsByTarget['action.move-forward'], 'number');
+  assert.equal(latchedMoveForward, true);
   assert.equal(
-    result.outputSignals.some(
-      (signal) => signal.worldPort === 'action' && signal.commandKind === VISION_ACTION_MOVEMENT_BINDINGS.moveForward
-    ),
+    program.outputPortsByCol.size > 0 &&
+      [...program.outputPortsByCol.values()].some(
+        (port) => port.worldPort === 'action' && port.commandKind === VISION_ACTION_MOVEMENT_BINDINGS.moveForward
+      ),
     true
   );
 
@@ -249,17 +269,20 @@ test('default world action adapter consumes bound runtime command kinds', () => 
     id: mainAgent.id,
     visionCells: createVisionCells(mainAgent.visionCells.length, { r: 1, g: 1, b: 1 }),
   });
-  controller.updateAgent(controlledAgent, 1, {
-    controlMode: 'snn',
-    keyboardInputState: {
-      turnLeft: false,
-      moveForward: false,
-      turnRight: false,
-    },
-  });
+  for (let tick = 0; tick < 50; tick += 1) {
+    controller.updateAgent(controlledAgent, 0.01, {
+      controlMode: 'snn',
+      keyboardInputState: {
+        turnLeft: false,
+        moveForward: false,
+        turnRight: false,
+      },
+    });
+  }
 
   assert.equal(Number.isFinite(controlledAgent.velocity.x), true);
   assert.equal(Number.isFinite(controlledAgent.velocity.y), true);
+  assert.equal(controlledAgent.velocity.x > 0, true);
 });
 
 test('agent controller consumes runtime outputs through the injected world action adapter', () => {
@@ -274,7 +297,9 @@ test('agent controller consumes runtime outputs through the injected world actio
   const controller = new AgentController({
     resolve(outputSignals) {
       adapterCalls.push(outputSignals.map((signal) => ({ ...signal })));
-      return [{ kind: 'move-forward', value: 1 }] as WorldControlCommand[];
+      return outputSignals
+        .filter((signal) => signal.commandKind === 'move-forward' && signal.value > 0.5)
+        .map((signal) => ({ kind: signal.commandKind, value: signal.value }) as WorldControlCommand);
     },
   }, createVisionActionInputSignalProvider(), createVisionActionCommandApplier(), VISION_ACTION_MOVEMENT_BINDINGS);
   const session = createSimulationSession(controller);
@@ -288,22 +313,26 @@ test('agent controller consumes runtime outputs through the injected world actio
     visionCells: createVisionCells(mainAgent.visionCells.length, { r: 1, g: 1, b: 1 }),
   });
 
-  controller.updateAgent(controlledAgent, 1, {
-    controlMode: 'snn',
-    keyboardInputState: {
-      turnLeft: false,
-      moveForward: false,
-      turnRight: false,
-    },
-  });
+  for (let tick = 0; tick < 50; tick += 1) {
+    controller.updateAgent(controlledAgent, 0.01, {
+      controlMode: 'snn',
+      keyboardInputState: {
+        turnLeft: false,
+        moveForward: false,
+        turnRight: false,
+      },
+    });
+  }
 
-  assert.equal(adapterCalls.length, 1);
+  assert.equal(adapterCalls.length, 50);
   assert.equal(
-    adapterCalls[0].some(
-      (signal) =>
-        signal.commandKind === VISION_ACTION_MOVEMENT_BINDINGS.moveForward &&
-        signal.worldPort === 'action' &&
-        typeof signal.value === 'number'
+    adapterCalls.some((signals) =>
+      signals.some(
+        (signal) =>
+          signal.commandKind === VISION_ACTION_MOVEMENT_BINDINGS.moveForward &&
+          signal.worldPort === 'action' &&
+          typeof signal.value === 'number'
+      )
     ),
     true
   );
@@ -381,15 +410,23 @@ test('snn keyboard override keeps stepping runtime state while overriding applie
     visionCells: createVisionCells(mainAgent.visionCells.length, { r: 1, g: 1, b: 1 }),
   });
 
-  controller.updateAgent(controlledAgent, 1, {
-    controlMode: 'snn',
-    keyboardInputState: {
-      turnLeft: false,
-      moveForward: true,
-      turnRight: false,
-    },
-  });
+  let observedOutputActive = false;
+  for (let tick = 0; tick < 50; tick += 1) {
+    controller.updateAgent(controlledAgent, 0.01, {
+      controlMode: 'snn',
+      keyboardInputState: {
+        turnLeft: false,
+        moveForward: true,
+        turnRight: false,
+      },
+    });
+    if (controller.getActiveLeafNodeIds(mainAgent.id).includes('output-move-forward')) {
+      observedOutputActive = true;
+      break;
+    }
+  }
 
+  assert.equal(observedOutputActive, true);
   assert.equal(controlledAgent.velocity.x, 60);
   assert.equal(controlledAgent.velocity.y, 0);
   assert.equal(controller.getActiveLeafNodeIds(mainAgent.id).length > 0, true);
@@ -418,46 +455,41 @@ test('invalid install keeps the last successfully applied runtime summary', () =
 
   session.initialize();
   const appliedSummary = session.getAgentRuntimeStatus().appliedSummary;
-  const currentAgent = createSeedAgentForSession(session);
-  const invalidAgent = {
-    ...currentAgent,
-    body: {
-      ...currentAgent.body,
-      outputEndpoints: currentAgent.body.outputEndpoints.map((endpoint) => ({
-        ...endpoint,
-        target: endpoint.target.replace(/^action\./, 'thruster.'),
-      })),
-      mappings: currentAgent.body.mappings.map((mapping) => ({
-        ...mapping,
-        ...(mapping.kind === 'output' ? { nodeId: `invalid-${mapping.nodeId}` } : {}),
-      })),
-    },
+  const currentDocument = createSeedDocumentForSession(session);
+  const invalidDocument: MatrixAgentDocument = {
+    ...currentDocument,
+    nodes: currentDocument.nodes.map((node) =>
+      node.kind === 'output' ? { ...node, target: 'action.strafe-left' } : node
+    ),
   };
 
-  const runtimeStatus = session.setAgentIR(invalidAgent);
+  const runtimeStatus = session.setAgentDocument(invalidDocument);
 
   assert.equal(runtimeStatus.state, 'invalid');
   assert.deepEqual(runtimeStatus.appliedSummary, appliedSummary);
+  assert.equal(
+    runtimeStatus.issues.some((issue) => issue.code === 'invalid-io-binding'),
+    true
+  );
+  assert.equal(session.getRuntimeProgramSnapshot().appliedSummary, runtimeStatus.appliedSummary);
 });
 
-test('runtime summary counts remain stable when persisted body endpoint/mapping order changes', () => {
+test('runtime summary counts remain stable when matrix node order changes', () => {
   const session = createSimulationSession();
 
   session.initialize();
-  const seedAgent = createSeedAgentForSession(session);
-  const baselineRuntimeStatus = session.setAgentIR(seedAgent);
+  const seedDocument = createSeedDocumentForSession(session);
+  const baselineRuntimeStatus = session.setAgentDocument(seedDocument);
   assert.equal(baselineRuntimeStatus.state, 'applied');
 
-  const reorderedAgent: AgentIR = {
-    ...seedAgent,
-    body: {
-      inputEndpoints: [...seedAgent.body.inputEndpoints].reverse(),
-      outputEndpoints: [...seedAgent.body.outputEndpoints].reverse(),
-      mappings: [...seedAgent.body.mappings].reverse(),
-    },
-    connections: [...seedAgent.connections],
-  };
-  const reorderedRuntimeStatus = session.setAgentIR(reorderedAgent);
+  const permutation = seedDocument.nodes.map((_node, index) => seedDocument.nodes.length - 1 - index);
+  const reorderedDocument = permuteDocumentNodes(seedDocument, permutation);
+  const reorderedRuntimeStatus = session.setAgentDocument(reorderedDocument);
   assert.equal(reorderedRuntimeStatus.state, 'applied');
   assert.deepEqual(reorderedRuntimeStatus.appliedSummary, baselineRuntimeStatus.appliedSummary);
+
+  const programSnapshot = session.getRuntimeProgramSnapshot();
+  assert.equal(programSnapshot.appliedAgentDocument.nodes.length, reorderedDocument.nodes.length);
+  assert.equal(programSnapshot.appliedAgentDocument.metadata.id, reorderedDocument.metadata.id);
+  assert.deepEqual(programSnapshot.appliedSummary, baselineRuntimeStatus.appliedSummary);
 });

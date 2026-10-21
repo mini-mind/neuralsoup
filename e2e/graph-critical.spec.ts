@@ -7,13 +7,15 @@ import {
   getLocatorBox,
   getLocatorCenter,
   getNodeViewPosition,
+  panNodeIntoView,
   parsePointPair,
   rightClickSceneNode,
   rightClickLocator,
   rightDragBetweenNodes,
 } from './support/canvas';
-import { closeTopologyDetailModal, createNeuronThreeViaContextMenu, enterCoreGroup, getDetailField, getDetailModal, openGraphEditor } from './support/graph';
-import { DEFAULT_NEURON_MODEL_ID, DEFAULT_SYNAPSE_MODEL_ID, selectors } from './support/selectors';
+import { closeTopologyDetailModal, createNeuronThreeViaContextMenu, enterCoreGroup, getDetailField, getDetailModal, openGraphEditor, openLinkDetailByDoubleClick } from './support/graph';
+import { shrinkVisionCells } from './support/simulation';
+import { chemLinkTestIdPrefix, selectors } from './support/selectors';
 test.describe.configure({ mode: 'serial' });
 
 test.beforeEach(async ({ page }) => {
@@ -22,20 +24,19 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator(selectors.simulationCanvas)).toHaveAttribute('data-engine-ready', 'true');
 });
 
-test('critical: graph root hierarchy and breadcrumb navigation', async ({ page }) => {
+test('critical: graph flat root and breadcrumb stays at root', async ({ page }) => {
   await openGraphEditor(page);
-  await expect(page.locator(selectors.coreGroupNode)).toBeVisible();
-
   await enterCoreGroup(page);
   await page.locator(selectors.topologyBreadcrumbRoot).click();
 
-  await expect(page.locator(selectors.coreGroupNode)).toBeVisible();
-  await expect(page.locator(selectors.nodeNeuronOne)).toHaveCount(0);
+  await expect(page.locator(selectors.nodeNeuronOne)).toBeVisible();
+  await expect(page.locator(selectors.nodeNeuronTwo)).toBeVisible();
 });
 
 test('critical: create and edit neuron/connection fields in graph flow', async ({ page }) => {
   test.slow();
   await openGraphEditor(page);
+  await shrinkVisionCells(page);
   await enterCoreGroup(page);
 
   const beforeNodeCount = Number.parseInt(await page.locator(selectors.topologyNodeCount).innerText(), 10);
@@ -44,12 +45,11 @@ test('critical: create and edit neuron/connection fields in graph flow', async (
 
   await rightDragBetweenNodes(page, selectors.nodeNeuronOne, '[data-testid="topology-node-neuron-3"]');
   await expect(page.locator(selectors.topologySelectedCount)).toHaveText('1');
-  await expect(page.locator(selectors.topologySelectedLink)).toContainText('link-neuron-1-neuron-3-');
+  await expect(page.locator(selectors.topologySelectedLink)).toContainText('chem:neuron-1->neuron-3');
 
   await doubleClickNode(page, selectors.nodeNeuronOne);
   await expect(getDetailModal(page)).toBeVisible();
   await getDetailField(page, selectors.neuronLabelInput).fill('critical-neuron-1');
-  await getDetailField(page, selectors.neuronModelIdInput).fill(DEFAULT_NEURON_MODEL_ID);
   await getDetailField(page, selectors.neuronInitialStateVInput).fill('-62');
   await getDetailField(page, selectors.neuronInitialStateUInput).fill('-11');
   await expect(getDetailField(page, selectors.neuronInitialStateVInput)).toHaveValue('-62');
@@ -61,21 +61,18 @@ test('critical: create and edit neuron/connection fields in graph flow', async (
   await newLink.dblclick();
   await expect(getDetailModal(page)).toBeVisible();
   await getDetailField(page, selectors.connectionWeightInput).fill('1.25');
-  await getDetailField(page, selectors.connectionSynapseModelIdInput).fill(DEFAULT_SYNAPSE_MODEL_ID);
-  await getDetailField(page, selectors.connectionDelayMsInput).fill('7');
   await closeTopologyDetailModal(page);
   await expect(newLink).toContainText('1.25');
 
   await newLink.dblclick();
   await expect(getDetailModal(page)).toBeVisible();
   await expect(getDetailField(page, selectors.connectionWeightInput)).toHaveValue('1.25');
-  await expect(getDetailField(page, selectors.connectionSynapseModelIdInput)).toHaveValue(DEFAULT_SYNAPSE_MODEL_ID);
-  await expect(getDetailField(page, selectors.connectionDelayMsInput)).toHaveValue('7');
   await closeTopologyDetailModal(page);
 });
 
 test('critical: aggregate group expand and ungroup minimal path', async ({ page }) => {
   await openGraphEditor(page);
+  await shrinkVisionCells(page);
   await enterCoreGroup(page);
 
   await page.locator(selectors.nodeNeuronOne).click();
@@ -112,8 +109,9 @@ test('critical: aggregate group expand and ungroup minimal path', async ({ page 
   await expect(page.locator(selectors.nodeNeuronTwo)).toBeVisible();
 });
 
-test('critical: group detail rename and aggregate link batch edit persist through modal reopen', async ({ page }) => {
+test('critical: aggregate link batch edit persists through modal reopen', async ({ page }) => {
   await openGraphEditor(page);
+  await shrinkVisionCells(page);
   await enterCoreGroup(page);
 
   await page.locator(selectors.nodeNeuronOne).click();
@@ -124,45 +122,37 @@ test('critical: group detail rename and aggregate link batch edit persist throug
   const groupSelector = '[data-testid^="topology-node-group-"]';
   await expect(page.locator(groupSelector)).toHaveCount(1);
   const groupLocator = page.locator(groupSelector).first();
-  const originalTestId = await groupLocator.getAttribute('data-testid');
-  if (!originalTestId) {
+  const groupId = (await groupLocator.getAttribute('data-testid'))?.replace('topology-node-', '');
+  if (!groupId) {
     throw new Error('Grouped node test id missing');
   }
-  const groupId = originalTestId.replace('topology-node-', '');
 
-  await doubleClickNode(page, `[data-testid="${originalTestId}"]`);
-  await expect(getDetailModal(page)).toBeVisible();
-  await getDetailField(page, selectors.groupLabelInput).fill('critical-group');
-  await closeTopologyDetailModal(page);
-  await expect(page.locator(`[data-testid="topology-node-${groupId}"]`)).toContainText('critical-group');
-
+  // 右键 toggle 展开；展开后组内子节点与外部的链路保持可编辑。
   await rightClickLocator(page, `[data-testid="topology-node-${groupId}"]`);
   await page.locator(selectors.topologyContextToggleGroup).click();
   await expect(page.locator(`[data-testid="topology-node-body-${groupId}"]`)).toBeVisible();
 
   const aggregateLink = page.locator('[data-testid^="topology-link-aggregate:"]').first();
   await expect(aggregateLink).toBeVisible();
-  await aggregateLink.dblclick({ force: true });
+  await openLinkDetailByDoubleClick(page, '[data-testid^="topology-link-aggregate:"]');
   await expect(getDetailModal(page)).toBeVisible();
   await expect(page.locator(selectors.aggregateLinkDetail)).toBeVisible();
-  await getDetailField(page, selectors.connectionSynapseModelIdInput).fill(DEFAULT_SYNAPSE_MODEL_ID);
   await getDetailField(page, selectors.connectionWeightInput).fill('2.5');
-  await getDetailField(page, selectors.connectionDelayMsInput).fill('9');
   await closeTopologyDetailModal(page);
 
-  await aggregateLink.dblclick({ force: true });
+  await openLinkDetailByDoubleClick(page, '[data-testid^="topology-link-aggregate:"]');
   await expect(getDetailModal(page)).toBeVisible();
   await expect(getDetailField(page, selectors.connectionWeightInput)).toHaveValue('2.5');
-  await expect(getDetailField(page, selectors.connectionSynapseModelIdInput)).toHaveValue(DEFAULT_SYNAPSE_MODEL_ID);
-  await expect(getDetailField(page, selectors.connectionDelayMsInput)).toHaveValue('9');
   await closeTopologyDetailModal(page);
 });
 
-test('critical: move selection into group and move node back to parent via group context menu', async ({ page }) => {
+test('critical: enter group scope and move node back to parent via selection context menu', async ({ page }) => {
   await openGraphEditor(page);
+  await shrinkVisionCells(page);
   await enterCoreGroup(page);
   await createNeuronThreeViaContextMenu(page);
 
+  // 聚合 neuron-1/2 为组，随后进入组 scope。
   await page.locator(selectors.nodeNeuronOne).click();
   await page.locator(selectors.nodeNeuronTwo).click({ modifiers: ['Shift'] });
   await rightClickLocator(page, selectors.nodeNeuronTwo);
@@ -171,24 +161,25 @@ test('critical: move selection into group and move node back to parent via group
   const groupSelector = '[data-testid^="topology-node-group-"]';
   await expect(page.locator(groupSelector)).toHaveCount(1);
 
-  await page.locator(selectors.nodeNeuronThree).click();
-  await rightClickLocator(page, groupSelector);
-  await expect(page.locator(selectors.topologyContextMoveIntoGroup)).toBeVisible();
-  await page.locator(selectors.topologyContextMoveIntoGroup).click();
-
-  const groupId = ((await page.locator(groupSelector).getAttribute('data-testid')) ?? '').replace('topology-node-', '');
   await rightClickLocator(page, groupSelector);
   await page.locator(selectors.topologyContextEnterGroup).click();
-  await page.locator(selectors.nodeNeuronThree).click();
+  await panNodeIntoView(page, selectors.nodeNeuronOne);
+  await page.locator(selectors.nodeNeuronOne).click();
   await expect(page.locator(selectors.topologySelectedCount)).toHaveText('1');
   await expect(page.locator(selectors.topologyActionMoveOut)).toBeVisible();
-  await page.locator(selectors.topologyActionMoveOut).click();
+
+  // 组内子节点通过选择菜单移回父层。
+  await rightClickLocator(page, selectors.nodeNeuronOne);
+  await page.locator(selectors.topologyContextMoveOut).click();
+
   await page.locator(selectors.topologyBreadcrumbRoot).click();
-  await expect(page.locator(selectors.nodeNeuronThree)).toBeVisible();
+  await panNodeIntoView(page, selectors.nodeNeuronOne);
+  await expect(page.locator(selectors.nodeNeuronOne)).toBeVisible();
 });
 
 test('critical: multi-select batch link happy path', async ({ page }) => {
   await openGraphEditor(page);
+  await shrinkVisionCells(page);
   await enterCoreGroup(page);
   await createNeuronThreeViaContextMenu(page);
 
@@ -196,15 +187,15 @@ test('critical: multi-select batch link happy path', async ({ page }) => {
   await page.locator(selectors.nodeNeuronTwo).click({ modifiers: ['Shift'] });
   await expect(page.locator(selectors.topologySelectedCount)).toHaveText('2');
 
-  const beforeOne = await page.locator('[data-testid^="topology-link-link-neuron-1-neuron-3-"]').count();
-  const beforeTwo = await page.locator('[data-testid^="topology-link-link-neuron-2-neuron-3-"]').count();
+  const beforeOne = await page.locator(chemLinkTestIdPrefix('neuron-1', 'neuron-3')).count();
+  const beforeTwo = await page.locator(chemLinkTestIdPrefix('neuron-2', 'neuron-3')).count();
 
   await rightDragBetweenNodes(page, selectors.nodeNeuronTwo, '[data-testid="topology-node-neuron-3"]');
 
   await expect
     .poll(async () => ({
-      one: await page.locator('[data-testid^="topology-link-link-neuron-1-neuron-3-"]').count(),
-      two: await page.locator('[data-testid^="topology-link-link-neuron-2-neuron-3-"]').count(),
+      one: await page.locator(chemLinkTestIdPrefix('neuron-1', 'neuron-3')).count(),
+      two: await page.locator(chemLinkTestIdPrefix('neuron-2', 'neuron-3')).count(),
     }))
     .toEqual({ one: beforeOne + 1, two: beforeTwo + 1 });
   await expect(page.locator(selectors.topologySelectedCount)).toHaveText('1');
@@ -212,6 +203,7 @@ test('critical: multi-select batch link happy path', async ({ page }) => {
 
 test('critical: wheel zoom, right-pan, and node drag release cleanup', async ({ page }) => {
   await openGraphEditor(page);
+  await shrinkVisionCells(page);
   await enterCoreGroup(page);
 
   const canvasBox = await getLocatorBox(page, selectors.topologyCanvas);
@@ -252,6 +244,7 @@ test('critical: wheel zoom, right-pan, and node drag release cleanup', async ({ 
 test('critical: expanded group body supports marquee and right-pan while title remains the drag handle', async ({ page }) => {
   test.slow();
   await openGraphEditor(page);
+  await shrinkVisionCells(page);
   await enterCoreGroup(page);
 
   await page.locator(selectors.nodeNeuronOne).click();

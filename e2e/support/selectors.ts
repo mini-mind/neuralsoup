@@ -17,15 +17,8 @@ export const selectors = {
   settingsSidebar: '[data-testid="settings-sidebar"]',
   settingsNavKeyboardInputs: '[data-testid="settings-nav-keyboard-inputs"]',
   settingsNavAgentParameters: '[data-testid="settings-nav-agent-parameters"]',
-  settingsNavBodyIr: '[data-testid="settings-nav-body-ir"]',
   keyboardInputPanel: '[data-testid="keyboard-input-panel"]',
   agentParamsPanel: '[data-testid="agent-params-panel"]',
-  bodyIrSettingsPanel: '[data-testid="body-ir-settings-panel"]',
-  bodyIrPreviewPanel: '[data-testid="body-ir-preview-panel"]',
-  bodyIrValidationCount: '[data-testid="body-ir-validation-count"]',
-  bodyIrInputEndpointSource0: '[data-testid="body-ir-input-endpoint-source-0"]',
-  bodyIrOutputEndpointTarget0: '[data-testid="body-ir-output-endpoint-target-0"]',
-  bodyIrOutputEndpointDecay0: '[data-testid="body-ir-output-endpoint-decay-0"]',
   visionCellsInput: '[data-testid="vision-cells-input"]',
   visionRangeInput: '[data-testid="vision-range-input"]',
   visionAngleInput: '[data-testid="vision-angle-input"]',
@@ -89,25 +82,24 @@ export const selectors = {
   topologyCanonicalValidationCount: '[data-testid="topology-canonical-validation-count"]',
   neuronLabelInput: '[data-testid="neuron-label-input"]',
   groupLabelInput: '[data-testid="group-label-input"]',
-  neuronModelIdInput: '[data-testid="neuron-model-id-input"]',
   neuronInitialStateVInput: '[data-testid="neuron-initial-state-v-input"]',
   neuronInitialStateUInput: '[data-testid="neuron-initial-state-u-input"]',
   connectionWeightInput: '[data-testid="connection-weight-input"]',
-  connectionSynapseModelIdInput: '[data-testid="connection-synapse-model-id-input"]',
-  connectionDelayMsInput: '[data-testid="connection-delayms-input"]',
-  coreGroupNode: '[data-topology-root-container="true"]',
+  connectionKindSelect: '[data-testid="connection-kind-select"]',
   nodeNeuronOne: '[data-testid="topology-node-neuron-1"]',
   nodeNeuronTwo: '[data-testid="topology-node-neuron-2"]',
   nodeNeuronThree: '[data-testid="topology-node-neuron-3"]',
-  inputAdapterNode: '[data-testid="topology-node-input-adapter"]',
-  outputAdapterNode: '[data-testid="topology-node-output-adapter"]',
-  coreInputAdapterNode: '[data-testid="topology-node-core-input-adapter"]',
-  coreOutputAdapterNode: '[data-testid="topology-node-core-output-adapter"]',
   aggregateLinkDetail: '[data-testid="topology-aggregate-link-detail"]',
   aggregateLinkCount: '[data-testid="topology-aggregate-link-count"]',
-  aggregateLinkReadonly: '[data-testid="topology-aggregate-link-readonly"]',
 } as const;
 
-export const DEFAULT_NEURON_MODEL_ID = 'seed.neuron.izhikevich.v1';
-export const DEFAULT_SYNAPSE_MODEL_ID = 'seed.synapse.static-current.v1';
-export const BRAIN_LIBRARY_STORAGE_KEY = 'neuralsoup.brain-library.v1';
+// 与 src/storage/brainLibraryStorage.ts 的持久化键保持一致（矩阵文档格式升版时一起升）。
+export const BRAIN_LIBRARY_STORAGE_KEY = 'neuralsoup.brain-library.v2';
+export const BRAIN_LIBRARY_CORRUPT_STORAGE_KEY = 'neuralsoup.brain-library.v2.corrupt';
+
+/** 叶子连接的 DOM testid 前缀：矩阵模型里 chem 叶子 id 形如 chem:<pre>-><post>，gap 形如 gap:<a>|<b>。 */
+export const chemLinkTestId = (fromNodeId: string, toNodeId: string): string =>
+  `[data-testid="topology-link-chem:${fromNodeId}->${toNodeId}"]`;
+
+export const chemLinkTestIdPrefix = (fromNodeId: string, toNodeId: string): string =>
+  `[data-testid^="topology-link-chem:${fromNodeId}->${toNodeId}"]`;

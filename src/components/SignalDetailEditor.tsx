@@ -6,7 +6,6 @@ interface SignalDetail {
   direction: 'input' | 'output';
   source?: string;
   target?: string;
-  scale?: number;
   decayPerSecond?: number;
 }
 
@@ -19,14 +18,12 @@ const SignalDetailEditor: React.FC<SignalDetailEditorProps> = ({ signal, onUpdat
   const [label, setLabel] = useState(signal.label);
   const [source, setSource] = useState(signal.source ?? '');
   const [target, setTarget] = useState(signal.target ?? '');
-  const [scale, setScale] = useState(String(signal.scale ?? 1));
   const [decayPerSecond, setDecayPerSecond] = useState(String(signal.decayPerSecond ?? 4));
 
   useEffect(() => {
     setLabel(signal.label);
     setSource(signal.source ?? '');
     setTarget(signal.target ?? '');
-    setScale(String(signal.scale ?? 1));
     setDecayPerSecond(String(signal.decayPerSecond ?? 4));
   }, [signal]);
 
@@ -36,7 +33,6 @@ const SignalDetailEditor: React.FC<SignalDetailEditorProps> = ({ signal, onUpdat
       label,
       source,
       target,
-      scale: Number(scale),
       decayPerSecond: Number(decayPerSecond),
       ...patch,
     };
@@ -47,7 +43,7 @@ const SignalDetailEditor: React.FC<SignalDetailEditorProps> = ({ signal, onUpdat
     <div className="topology-detail-editor">
       <div className="topology-detail-section">
         <label className="topology-detail-label" htmlFor="signal-label-input">
-          节点标签
+          节点标签（同时是节点 id；重命名会同步分组引用与布局）
         </label>
         <input
           id="signal-label-input"
@@ -64,43 +60,23 @@ const SignalDetailEditor: React.FC<SignalDetailEditorProps> = ({ signal, onUpdat
       </div>
 
       {signal.direction === 'input' ? (
-        <>
-          <div className="topology-detail-section">
-            <label className="topology-detail-label" htmlFor="signal-source-input">
-              source 规则
-            </label>
-            <input
-              id="signal-source-input"
-              data-testid="signal-source-input"
-              className="topology-detail-input"
-              type="text"
-              value={source}
-              onChange={(event) => {
-                const next = event.target.value;
-                setSource(next);
-                emit({ source: next });
-              }}
-            />
-          </div>
-          <div className="topology-detail-section">
-            <label className="topology-detail-label" htmlFor="signal-scale-input">
-              scale
-            </label>
-            <input
-              id="signal-scale-input"
-              data-testid="signal-scale-input"
-              className="topology-detail-input"
-              type="number"
-              step="0.1"
-              value={scale}
-              onChange={(event) => {
-                const next = event.target.value;
-                setScale(next);
-                emit({ scale: Number(next) });
-              }}
-            />
-          </div>
-        </>
+        <div className="topology-detail-section">
+          <label className="topology-detail-label" htmlFor="signal-source-input">
+            source 规则
+          </label>
+          <input
+            id="signal-source-input"
+            data-testid="signal-source-input"
+            className="topology-detail-input"
+            type="text"
+            value={source}
+            onChange={(event) => {
+              const next = event.target.value;
+              setSource(next);
+              emit({ source: next });
+            }}
+          />
+        </div>
       ) : (
         <>
           <div className="topology-detail-section">

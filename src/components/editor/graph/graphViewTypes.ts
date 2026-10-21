@@ -49,35 +49,8 @@ export interface GraphViewLink {
   leafLinkIds: string[];
   inspectable: boolean;
   editable: boolean;
-  synapse?: {
-    resolutionStatus:
-      | 'resolved'
-      | 'missing-synapse-model-id'
-      | 'missing-synapse-model'
-      | 'missing-effective-weight'
-      | 'missing-effective-delay';
-    synapseModelId: string | null;
-    synapseModelLabel: string | null;
-    synapseKind:
-      | 'static-current'
-      | 'single-exp-conductance'
-      | 'dual-exp-conductance'
-      | 'dual-exp-stdp'
-      | 'dual-exp-stp'
-      | null;
-    defaults: Record<string, number>;
-    parameterOverrides: Record<string, number>;
-    effectiveParameters: Record<string, number>;
-    effectiveWeight: number | null;
-    effectiveDelayMs: number | null;
-    effectiveDelayMsDisplay: string;
-  } | null;
-  synapseSummary?: {
-    synapseModelIds: string[];
-    resolvedWeightCount: number;
-    unresolvedWeightCount: number;
-    resolvedWeightTotal: number;
-  } | null;
+  /** 连接种类：chem=化学突触（有向单格），gap=电突触（对称对），mixed=聚合链路里两种混存。 */
+  kind: 'chem' | 'gap' | 'mixed';
 }
 
 export interface GraphTopologyIndexes<Node> {

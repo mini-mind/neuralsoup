@@ -43,7 +43,7 @@ const GroupDetailEditor: React.FC<GroupDetailEditorProps> = ({ group, onUpdate }
       </div>
 
       <div className="topology-detail-copy">
-        {group.description ?? '当前修改的是该 neuron-group 实例的标签，会直接写回 canonical BrainIR container.label。'}
+        {group.description ?? '当前修改的是该 neuron-group 实例的标签，会直接写回矩阵文档的 group.label。'}
       </div>
     </div>
   );

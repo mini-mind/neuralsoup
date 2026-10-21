@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
-import { createVisionActionSeedAgentIR } from '../src/host';
-import { doubleClickNode } from './support/canvas';
+import { createVisionActionSeedAgentDocument } from '../src/host';
 import { selectors } from './support/selectors';
+import { enterCoreGroup } from './support/graph';
 import {
   closeBrainLibrary,
   expectRendererReady,
@@ -105,8 +105,8 @@ test('critical: brain library supports save select export import and rejects uns
   expect(savedBrainId).not.toBe('');
 
   const exportedDocument = await exportBrainDocument(page, savedBrainId);
-  expect(exportedDocument.version).toBe(2);
-  expect(exportedDocument.kind).toBe('neuralsoup-agent');
+  expect(exportedDocument.version).toBe(3);
+  expect(exportedDocument.kind).toBe('neuralsoup-matrix-agent');
   expect(exportedDocument.agent?.metadata?.id).toBe(savedBrainId);
 
   await selectBrainWithConfirm(page, savedBrainId);
@@ -115,7 +115,7 @@ test('critical: brain library supports save select export import and rejects uns
 
   await setVisionCells(page, 36);
 
-  const importedAgent = createVisionActionSeedAgentIR(30);
+  const importedAgent = createVisionActionSeedAgentDocument(30);
   importedAgent.metadata.name = 'Critical Imported Brain';
   await openBrainLibrary(page);
   page.once('dialog', (dialog) => dialog.accept());
@@ -127,7 +127,7 @@ test('critical: brain library supports save select export import and rejects uns
     mimeType: 'application/json',
     buffer: Buffer.from(
       JSON.stringify({
-        version: 1,
+        version: 2,
         kind: 'neuralsoup-agent',
         agent: exportedDocument.agent,
       })
@@ -151,9 +151,9 @@ test('critical: switching a brain resets graph path and installs the selected se
   await expect(page.locator(selectors.visionCellsValue)).toHaveText('60');
 
   await page.locator(selectors.editorTabGraph).click();
-  await doubleClickNode(page, selectors.coreGroupNode);
+  await enterCoreGroup(page);
   await expect(page.locator(selectors.nodeNeuronOne)).toBeVisible();
-  await expect.poll(async () => getGraphPathIds(page)).toEqual(['root', 'root-container']);
+  await expect.poll(async () => getGraphPathIds(page)).toEqual(['root']);
 
   await openBrainLibrary(page);
   const targetBrain = await getStoredBrainByName(page, 'Critical Switch Brain A');
@@ -173,11 +173,11 @@ test('critical: importing brain resets graph path to root and installs imported 
   await expectRendererReady(page);
 
   await page.locator(selectors.editorTabGraph).click();
-  await doubleClickNode(page, selectors.coreGroupNode);
+  await enterCoreGroup(page);
   await expect(page.locator(selectors.nodeNeuronOne)).toBeVisible();
-  await expect.poll(async () => getGraphPathIds(page)).toEqual(['root', 'root-container']);
+  await expect.poll(async () => getGraphPathIds(page)).toEqual(['root']);
 
-  const importedAgent = createVisionActionSeedAgentIR(24);
+  const importedAgent = createVisionActionSeedAgentDocument(24);
   importedAgent.metadata.name = 'Critical Identity Reset Brain';
 
   await openBrainLibrary(page);

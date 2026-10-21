@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AgentIR, WorldRegistry } from '../../domain/brain';
-import { buildAgentGraphViewModel } from '../editor/graph/agentGraphViewModel';
+import type { MatrixAgentDocument, WorldRegistry } from '../../domain/brain';
+import { buildAgentGraphViewModel, type MatrixLeafLinkRef } from '../editor/graph/agentGraphViewModel';
 import { useGraphEditorCommands } from './useGraphEditorCommands';
 import {
   createDefaultCanvasSessionState,
@@ -23,78 +23,17 @@ export interface GraphLinkDetailData {
   toNodeId: string;
   fromRefNodeId: string;
   toRefNodeId: string;
-  synapseModelId: string | null;
-  parameterOverrides: {
-    weight?: number;
-    delayMs?: number;
-  };
-  resolvedParameters: {
-    weight: number;
-    delayMs: number;
-  };
-  defaultParameters: {
-    weight: number | null;
-    delayMs: number | null;
-  };
+  /** chem=化学突触（有向单格），gap=电突触（对称对），mixed=聚合链路种类混存。 */
+  kind: 'chem' | 'gap' | 'mixed';
   weight: number;
-  delayMs: number;
   count: number;
   aggregate: boolean;
   inspectable: boolean;
   editable: boolean;
+  /** 聚合链路里所有叶子端点都是神经元时才允许 chem/gap 切换。 */
+  canToggleGap: boolean;
   leafLinkIds: string[];
 }
-
-interface GraphLinkInspectorSynapseSnapshot {
-  defaults?: Record<string, number>;
-  parameterOverrides?: Record<string, number>;
-  effectiveWeight?: number | null;
-  effectiveDelayMs?: number | null;
-}
-
-const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
-const allValuesEqual = <T,>(values: T[]) => values.length > 0 && values.every((value) => value === values[0]);
-const toNumericRecord = (value: unknown): Record<string, number> => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return {};
-  }
-
-  const record = value as Record<string, unknown>;
-  const numericRecord: Record<string, number> = {};
-  for (const [key, candidate] of Object.entries(record)) {
-    if (isFiniteNumber(candidate)) {
-      numericRecord[key] = candidate;
-    }
-  }
-  return numericRecord;
-};
-
-export const resolveGraphLinkInspectorParameters = (snapshot: GraphLinkInspectorSynapseSnapshot | null | undefined) => {
-  const defaultWeight = isFiniteNumber(snapshot?.defaults?.weight) ? snapshot.defaults.weight : null;
-  const defaultDelayMs = isFiniteNumber(snapshot?.defaults?.delayMs) ? snapshot.defaults.delayMs : null;
-  const overrideWeight = isFiniteNumber(snapshot?.parameterOverrides?.weight) ? snapshot.parameterOverrides.weight : undefined;
-  const overrideDelayMs = isFiniteNumber(snapshot?.parameterOverrides?.delayMs)
-    ? snapshot.parameterOverrides.delayMs
-    : undefined;
-  const resolvedWeight = overrideWeight ?? (isFiniteNumber(snapshot?.effectiveWeight) ? snapshot.effectiveWeight : defaultWeight ?? 0);
-  const resolvedDelayMs =
-    overrideDelayMs ?? (isFiniteNumber(snapshot?.effectiveDelayMs) ? snapshot.effectiveDelayMs : defaultDelayMs ?? 0);
-
-  return {
-    parameterOverrides: {
-      ...(overrideWeight == null ? {} : { weight: overrideWeight }),
-      ...(overrideDelayMs == null ? {} : { delayMs: overrideDelayMs }),
-    },
-    resolvedParameters: {
-      weight: resolvedWeight,
-      delayMs: resolvedDelayMs,
-    },
-    defaultParameters: {
-      weight: defaultWeight,
-      delayMs: defaultDelayMs,
-    },
-  };
-};
 
 export interface GraphPoint {
   x: number;
@@ -133,12 +72,14 @@ export interface GraphNodePositionUpdate extends GraphPoint {
 }
 
 interface UseSNNTopologyStateOptions {
-  agent: AgentIR;
+  document: MatrixAgentDocument;
   worldRegistry: WorldRegistry;
-  projectedVisionCellCount?: number;
   graphSessionToken?: string;
   runtimeActiveNodeIds?: string[];
-  onAgentChange?: (updater: (current: AgentIR) => AgentIR, options?: GraphDocumentChangeOptions) => void;
+  onDocumentChange?: (
+    updater: (current: MatrixAgentDocument) => MatrixAgentDocument,
+    options?: GraphDocumentChangeOptions
+  ) => void;
 }
 
 export interface GraphDocumentChangeOptions {
@@ -148,21 +89,22 @@ export interface GraphDocumentChangeOptions {
 }
 
 const uniqueIds = (ids: string[]) => Array.from(new Set(ids));
-const getDefaultNavigationPath = (agent: AgentIR): string[] =>
-  agent.brain.rootContainerId ? [agent.brain.rootContainerId] : [];
+const getDefaultNavigationPath = (document: MatrixAgentDocument): string[] =>
+  document.rootGroupId ? [document.rootGroupId] : [];
 
 const areStringArraysEqual = (left: string[], right: string[]) =>
   left.length === right.length && left.every((value, index) => value === right[index]);
 
+const isNeuronNodeKind = (kind: string | undefined) => kind === 'neuron';
+
 export const useSNNTopologyState = ({
-  agent,
+  document,
   worldRegistry,
-  projectedVisionCellCount,
   graphSessionToken = 'default',
   runtimeActiveNodeIds = [],
-  onAgentChange,
+  onDocumentChange,
 }: UseSNNTopologyStateOptions) => {
-  const [navigationPath, setNavigationPath] = useState<string[]>(() => getDefaultNavigationPath(agent));
+  const [navigationPath, setNavigationPath] = useState<string[]>(() => getDefaultNavigationPath(document));
   const {
     selectionState,
     setSelectionState,
@@ -199,24 +141,23 @@ export const useSNNTopologyState = ({
     setCanvasScale,
     setCanvasSession,
   });
-  const setAgent = useCallback(
-    (updater: (current: AgentIR) => AgentIR, options?: GraphDocumentChangeOptions) => {
-      onAgentChange?.(updater, options);
+  const setDocument = useCallback(
+    (updater: (current: MatrixAgentDocument) => MatrixAgentDocument, options?: GraphDocumentChangeOptions) => {
+      onDocumentChange?.(updater, options);
     },
-    [onAgentChange]
+    [onDocumentChange]
   );
 
   const agentViewModel = useMemo(
     () =>
       buildAgentGraphViewModel({
-        agent,
+        document,
         navigationPath,
         draftNodePositions,
         runtimeActiveNodeIds,
-        projectedVisionCellCount,
         worldRegistry,
       }),
-    [agent, draftNodePositions, navigationPath, projectedVisionCellCount, runtimeActiveNodeIds, worldRegistry]
+    [document, draftNodePositions, navigationPath, runtimeActiveNodeIds, worldRegistry]
   );
   const {
     breadcrumbs,
@@ -232,11 +173,7 @@ export const useSNNTopologyState = ({
     () => new Map(links.map((link) => [link.id, link] as const)),
     [links]
   );
-  const connectionById = useMemo(
-    () => new Map(agent.connections.map((connection) => [connection.id, connection] as const)),
-    [agent.connections]
-  );
-  const canvasScopeKey = `${agent.metadata.id}:${scopeKey}`;
+  const canvasScopeKey = `${document.metadata.id}:${scopeKey}`;
   const hasValidNavigationPath = useMemo(() => {
     if (navigationPath.length === 0) {
       return true;
@@ -321,38 +258,19 @@ export const useSNNTopologyState = ({
       return null;
     }
 
-    const leafLink = connectionById.get(showDetailModal.id) ?? null;
-    const aggregateLeafLinks = viewLink.aggregate
-      ? viewLink.leafLinkIds
-          .map((leafLinkId) => connectionById.get(leafLinkId) ?? null)
-          .filter((link): link is AgentIR['connections'][number] => link != null)
-      : [];
-    const viewSynapse = viewLink.synapse ?? null;
-    const getLinkInspectorSnapshot = (linkId: string) => linkById.get(linkId)?.synapse ?? null;
-    const aggregateInspectorSnapshots = aggregateLeafLinks.map((link) =>
-      resolveGraphLinkInspectorParameters({
-        defaults: toNumericRecord(getLinkInspectorSnapshot(link.id)?.defaults ?? {}),
-        parameterOverrides: toNumericRecord(link.parameterOverrides),
-        effectiveWeight: getLinkInspectorSnapshot(link.id)?.effectiveWeight ?? null,
-        effectiveDelayMs: getLinkInspectorSnapshot(link.id)?.effectiveDelayMs ?? null,
-      })
-    );
-    const synapseParameters = resolveGraphLinkInspectorParameters(viewSynapse);
-    const aggregateResolvedWeights = aggregateInspectorSnapshots.map((snapshot) => snapshot.resolvedParameters.weight);
-    const aggregateResolvedDelays = aggregateInspectorSnapshots.map((snapshot) => snapshot.resolvedParameters.delayMs);
-    const aggregateSynapseModelIds = aggregateLeafLinks.map((link) => link.synapseModelId?.trim() ?? '');
-    const aggregateDefaultWeights = aggregateInspectorSnapshots.map((snapshot) => snapshot.defaultParameters.weight);
-    const aggregateDefaultDelays = aggregateInspectorSnapshots.map((snapshot) => snapshot.defaultParameters.delayMs);
-    const aggregateParameterOverrideWeights = aggregateInspectorSnapshots.map((snapshot) => snapshot.parameterOverrides.weight);
-    const aggregateParameterOverrideDelays = aggregateInspectorSnapshots.map((snapshot) => snapshot.parameterOverrides.delayMs);
-    const batchWeight =
-      aggregateResolvedWeights[0] == null
-        ? synapseParameters.resolvedParameters.weight
-        : aggregateResolvedWeights[0];
-    const batchDelayMs =
-      aggregateResolvedDelays[0] == null
-        ? synapseParameters.resolvedParameters.delayMs
-        : aggregateResolvedDelays[0];
+    const leafLinks = viewLink.leafLinkIds
+      .map((leafLinkId) => agentViewModel.indexes.leafLinkById.get(leafLinkId))
+      .filter((leafLink): leafLink is MatrixLeafLinkRef => leafLink != null);
+    const kinds = new Set(leafLinks.map((leafLink) => leafLink.kind));
+    const kind: GraphLinkDetailData['kind'] =
+      viewLink.aggregate && kinds.size > 1 ? 'mixed' : leafLinks[0]?.kind ?? 'chem';
+    const canToggleGap =
+      leafLinks.length > 0 &&
+      leafLinks.every((leafLink) => {
+        const sourceNode = agentViewModel.indexes.nodeById.get(leafLink.sourceNodeId);
+        const targetNode = agentViewModel.indexes.nodeById.get(leafLink.targetNodeId);
+        return isNeuronNodeKind(sourceNode?.kind) && isNeuronNodeKind(targetNode?.kind);
+      });
 
     return {
       id: viewLink.id,
@@ -360,36 +278,16 @@ export const useSNNTopologyState = ({
       toNodeId: viewLink.toNodeId,
       fromRefNodeId: viewLink.fromRefNodeId,
       toRefNodeId: viewLink.toRefNodeId,
-      synapseModelId: viewLink.aggregate
-        ? (allValuesEqual(aggregateSynapseModelIds) ? aggregateSynapseModelIds[0] || null : aggregateSynapseModelIds[0] || null)
-        : leafLink?.synapseModelId ?? viewSynapse?.synapseModelId ?? null,
-      parameterOverrides: viewLink.aggregate
-        ? {
-            ...(aggregateParameterOverrideWeights[0] == null ? {} : { weight: aggregateParameterOverrideWeights[0] }),
-            ...(aggregateParameterOverrideDelays[0] == null ? {} : { delayMs: aggregateParameterOverrideDelays[0] }),
-          }
-        : synapseParameters.parameterOverrides,
-      resolvedParameters: viewLink.aggregate
-        ? {
-            weight: batchWeight,
-            delayMs: batchDelayMs,
-          }
-        : synapseParameters.resolvedParameters,
-      defaultParameters: viewLink.aggregate
-        ? {
-            weight: allValuesEqual(aggregateDefaultWeights) ? (aggregateDefaultWeights[0] ?? null) : aggregateDefaultWeights[0] ?? null,
-            delayMs: allValuesEqual(aggregateDefaultDelays) ? (aggregateDefaultDelays[0] ?? null) : aggregateDefaultDelays[0] ?? null,
-          }
-        : synapseParameters.defaultParameters,
-      weight: viewLink.aggregate ? batchWeight : synapseParameters.resolvedParameters.weight,
-      delayMs: viewLink.aggregate ? batchDelayMs : synapseParameters.resolvedParameters.delayMs,
+      kind,
+      weight: viewLink.weight,
       count: viewLink.count,
       aggregate: viewLink.aggregate,
       inspectable: viewLink.inspectable,
       editable: viewLink.editable,
+      canToggleGap,
       leafLinkIds: [...viewLink.leafLinkIds],
     };
-  }, [connectionById, linkById, showDetailModal]);
+  }, [agentViewModel.indexes.leafLinkById, agentViewModel.indexes.nodeById, linkById, showDetailModal]);
 
   useEffect(() => {
     if (!showDetailModal) {
@@ -422,19 +320,19 @@ export const useSNNTopologyState = ({
 
     editorSessionTokenRef.current = graphSessionToken;
     resetScopedCanvasSessions();
-    setNavigationPath(getDefaultNavigationPath(agent));
+    setNavigationPath(getDefaultNavigationPath(document));
     resetEditorTransientState();
     setCanvasSession(createDefaultCanvasSessionState());
-  }, [agent, graphSessionToken, resetEditorTransientState, resetScopedCanvasSessions, setCanvasSession]);
+  }, [document, graphSessionToken, resetEditorTransientState, resetScopedCanvasSessions, setCanvasSession]);
 
   useEffect(() => {
     if (hasValidNavigationPath) {
       return;
     }
 
-    setNavigationPath(getDefaultNavigationPath(agent));
+    setNavigationPath(getDefaultNavigationPath(document));
     resetEditorTransientState();
-  }, [agent, hasValidNavigationPath, resetEditorTransientState]);
+  }, [document, hasValidNavigationPath, resetEditorTransientState]);
 
   const navigateTo = useCallback(
     (nodeId: string) => {
@@ -457,7 +355,7 @@ export const useSNNTopologyState = ({
   const navigateToBreadcrumb = useCallback(
     (breadcrumbId: string) => {
       if (breadcrumbId === 'root') {
-        setNavigationPath(getDefaultNavigationPath(agent));
+        setNavigationPath(getDefaultNavigationPath(document));
       } else {
         const path = agentViewModel.indexes.pathById.get(breadcrumbId);
         if (!path) {
@@ -469,7 +367,7 @@ export const useSNNTopologyState = ({
 
       resetEditorTransientState();
     },
-    [agent, agentViewModel.indexes.pathById, resetEditorTransientState]
+    [document, agentViewModel.indexes.pathById, resetEditorTransientState]
   );
 
   const selectNode = useCallback(
@@ -683,7 +581,7 @@ export const useSNNTopologyState = ({
     updateLinkWeight,
     updateAggregateLinks,
   } = useGraphEditorCommands({
-    setAgent,
+    setDocument,
     currentScope,
     currentContainerKind,
     currentChildren: agentViewModel.currentChildren,
@@ -720,26 +618,6 @@ export const useSNNTopologyState = ({
     }
   }, [toggleGroupExpanded, viewNodeByViewId]);
 
-  const activeNeuronParameters = useMemo(() => {
-    if (!activeNode || activeNode.kind !== 'neuron') {
-      return null;
-    }
-
-    const neuronModelId = activeNode.neuron?.neuronModelId?.trim() ?? '';
-    const neuronModel =
-      neuronModelId.length > 0 ? agent.brain.neuronModels.find((model) => model.id === neuronModelId) : undefined;
-    const defaultParameters = neuronModel ? toNumericRecord(neuronModel.params) : {};
-    const parameterOverrides = toNumericRecord(activeNode.neuron?.parameterOverrides);
-
-    return {
-      a: parameterOverrides.a ?? defaultParameters.a ?? 0.02,
-      b: parameterOverrides.b ?? defaultParameters.b ?? 0.2,
-      c: parameterOverrides.c ?? defaultParameters.c ?? -65,
-      d: parameterOverrides.d ?? defaultParameters.d ?? 8,
-      threshold: parameterOverrides.threshold ?? defaultParameters.threshold ?? 30,
-    };
-  }, [activeNode, agent.brain.neuronModels]);
-
   return {
     breadcrumbs,
     scopeKey,
@@ -759,7 +637,6 @@ export const useSNNTopologyState = ({
     activeViewNodeIds,
     activeNode,
     activeLink,
-    activeNeuronParameters,
     navigateTo,
     navigateToBreadcrumb,
     selectNodes,

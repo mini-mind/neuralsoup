@@ -1,16 +1,11 @@
-import React from 'react';
+import type { MatrixAgentSummary } from '../../../domain/brain';
 import type { AgentDraftStatus, AgentRuntimeActivitySnapshot, AgentRuntimeStatus } from '../../../types/agentRuntime';
 import type { GraphCanvasViewport } from '../../hooks/useSNNTopologyState';
 
 interface GraphTopologyDiagnosticsProps {
   visionCells: number;
   draftStatus: AgentDraftStatus;
-  canonicalSummary: {
-    inputSignalCount: number;
-    outputSignalCount: number;
-    neuronCount: number;
-    leafLinkCount: number;
-  };
+  canonicalSummary: MatrixAgentSummary;
   canonicalValidationCount: number;
   runtimeStatus: AgentRuntimeStatus;
   runtimeActivity: AgentRuntimeActivitySnapshot;
@@ -58,7 +53,7 @@ const GraphTopologyDiagnostics: React.FC<GraphTopologyDiagnosticsProps> = ({
         <span data-testid="topology-canonical-input-count">{canonicalSummary.inputSignalCount}</span>
         <span data-testid="topology-canonical-output-count">{canonicalSummary.outputSignalCount}</span>
         <span data-testid="topology-canonical-neuron-count">{canonicalSummary.neuronCount}</span>
-        <span data-testid="topology-canonical-connection-count">{canonicalSummary.leafLinkCount}</span>
+        <span data-testid="topology-canonical-connection-count">{canonicalSummary.connectionCount}</span>
         <span data-testid="topology-draft-validation-count">{canonicalValidationCount}</span>
         <span data-testid="topology-draft-message">{draftMessage}</span>
         <span data-testid="topology-runtime-state">{runtimeStatus.state}</span>
@@ -67,7 +62,7 @@ const GraphTopologyDiagnostics: React.FC<GraphTopologyDiagnosticsProps> = ({
         <span data-testid="topology-runtime-input-count">{runtimeStatus.appliedSummary.inputSignalCount}</span>
         <span data-testid="topology-runtime-output-count">{runtimeStatus.appliedSummary.outputSignalCount}</span>
         <span data-testid="topology-runtime-neuron-count">{runtimeStatus.appliedSummary.neuronCount}</span>
-        <span data-testid="topology-runtime-connection-count">{runtimeStatus.appliedSummary.leafLinkCount}</span>
+        <span data-testid="topology-runtime-connection-count">{runtimeStatus.appliedSummary.connectionCount}</span>
         <span data-testid="topology-runtime-message">{runtimeMessage}</span>
         <span data-testid="topology-runtime-active-node-count">{runtimeActivity.activeNodeIds.length}</span>
         <span data-testid="topology-runtime-active-node-ids">{runtimeActivity.activeNodeIds.join('|')}</span>

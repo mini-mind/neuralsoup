@@ -134,13 +134,20 @@ export const useGraphViewSessionController = ({
     cancelSession();
   }, [cancelSession, scopeKey]);
 
+  // cancelSession 走 ref：本 effect 只随 isActive 变化触发一次，
+  // 否则 cancelSession 身份一变（callbacks 重建）就会再次被动 discard。
+  const cancelSessionRef = useRef(cancelSession);
+  useEffect(() => {
+    cancelSessionRef.current = cancelSession;
+  }, [cancelSession]);
+
   useEffect(() => {
     if (isActive) {
       return;
     }
 
-    cancelSession();
-  }, [cancelSession, isActive]);
+    cancelSessionRef.current();
+  }, [isActive]);
 
   useEffect(() => {
     const surface = surfaceRef.current;

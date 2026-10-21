@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createVisionActionSeedAgentIR, createVisionActionWorldRegistry } from '../../src/host';
+import { createVisionActionSeedAgentDocument, createVisionActionWorldRegistry } from '../../src/host';
 import {
   BRAIN_LIBRARY_CORRUPT_STORAGE_KEY,
   BRAIN_LIBRARY_STATUS_STORAGE_KEY,
@@ -17,9 +17,11 @@ import {
 
 const WORLD_REGISTRY = createVisionActionWorldRegistry();
 
-const createCanonicalV2Agent = (visionCells: number, name: string) => {
-  return createVisionActionSeedAgentIR(visionCells, name);
-};
+const LEGACY_V1_STORAGE_KEY = 'neuralsoup.brain-library.v1';
+
+const createCanonicalDocument = (visionCells: number, name: string) =>
+  createVisionActionSeedAgentDocument(visionCells, name);
+
 class MemoryStorage {
   private values = new Map<string, string>();
   public failWrites = false;
@@ -52,16 +54,16 @@ const installMemoryLocalStorage = () => {
   return storage;
 };
 
-test('Brain Library storage saves and loads v2 AgentIR record payloads', () => {
+test('Brain Library storage saves and loads v2 matrix-document record payloads', () => {
   const storage = installMemoryLocalStorage();
-  const record = createBrainLibraryItemFromAgent('Stored Brain', createCanonicalV2Agent(1, 'Stored Brain'), WORLD_REGISTRY);
+  const record = createBrainLibraryItemFromAgent('Stored Brain', createCanonicalDocument(1, 'Stored Brain'), WORLD_REGISTRY);
 
   saveBrainLibrary([record], WORLD_REGISTRY);
   const rawValue = storage.getItem(BRAIN_LIBRARY_STORAGE_KEY);
   assert.ok(rawValue);
   const parsedRaw = JSON.parse(rawValue);
-  assert.equal(parsedRaw.storageVersion, 1);
-  assert.equal('version' in parsedRaw.brains[0].agent, false);
+  assert.equal(parsedRaw.storageVersion, 2);
+  assert.equal(parsedRaw.brains[0].agent.schema, 'neuralsoup.matrix-agent');
   assert.equal('packageVersion' in JSON.parse(rawValue).brains[0], false);
   assert.equal('metadata' in JSON.parse(rawValue).brains[0], false);
 
@@ -71,16 +73,15 @@ test('Brain Library storage saves and loads v2 AgentIR record payloads', () => {
   assert.equal(loaded.brains[0].agent.metadata.name, 'Stored Brain');
 });
 
-test('Brain Library record creation rejects invalid AgentIR instead of persisting a corrupt entry', () => {
-  const invalidAgent = createCanonicalV2Agent(1, 'Invalid Brain');
-  invalidAgent.body.outputEndpoints[0] = {
-    ...invalidAgent.body.outputEndpoints[0],
-    target: 'thruster.$1',
-  };
+test('Brain Library record creation rejects invalid matrix documents instead of persisting a corrupt entry', () => {
+  const invalidDocument = createCanonicalDocument(1, 'Invalid Brain');
+  invalidDocument.nodes = invalidDocument.nodes.map((node) =>
+    node.kind === 'output' ? { ...node, target: 'thruster.$1' } : node
+  );
 
   assert.throws(
-    () => createBrainLibraryItemFromAgent('Invalid Brain', invalidAgent, WORLD_REGISTRY),
-    /当前 AgentIR 无效/
+    () => createBrainLibraryItemFromAgent('Invalid Brain', invalidDocument, WORLD_REGISTRY),
+    /当前矩阵式 Agent 文档无效/
   );
 });
 
@@ -121,7 +122,7 @@ test('Brain Library storage rejects old array payloads instead of migrating impl
   const storage = installMemoryLocalStorage();
   const brain = createBrainLibraryItemFromAgent(
     'Old Array Brain',
-    createCanonicalV2Agent(1, 'Old Array Brain'),
+    createCanonicalDocument(1, 'Old Array Brain'),
     WORLD_REGISTRY
   );
   storage.setItem(BRAIN_LIBRARY_STORAGE_KEY, JSON.stringify([brain]));
@@ -134,17 +135,41 @@ test('Brain Library storage rejects old array payloads instead of migrating impl
   assert.ok(storage.getItem(BRAIN_LIBRARY_CORRUPT_STORAGE_KEY));
 });
 
+test('Brain Library storage rejects legacy v1 envelopes without migration and leaves the v1 key untouched', () => {
+  const storage = installMemoryLocalStorage();
+  storage.setItem(LEGACY_V1_STORAGE_KEY, '{"storageVersion":1,"savedAt":"2026-01-01T00:00:00.000Z","brains":[]}');
+  storage.setItem(
+    BRAIN_LIBRARY_STORAGE_KEY,
+    JSON.stringify({
+      storageVersion: 1,
+      savedAt: new Date().toISOString(),
+      brains: [],
+    })
+  );
+
+  const loaded = loadBrainLibraryWithStatus(WORLD_REGISTRY);
+
+  assert.equal(loaded.status.state, 'recovered');
+  assert.match(loaded.status.message ?? '', /存储格式无效/);
+  assert.equal(loaded.brains.length, 0);
+  assert.equal(storage.getItem(BRAIN_LIBRARY_STORAGE_KEY), null);
+  assert.ok(storage.getItem(BRAIN_LIBRARY_CORRUPT_STORAGE_KEY));
+  assert.ok(storage.getItem(LEGACY_V1_STORAGE_KEY));
+  saveBrainLibrary([], WORLD_REGISTRY);
+  assert.ok(storage.getItem(LEGACY_V1_STORAGE_KEY));
+});
+
 test('Brain Library storage rejects envelope payloads with unexpected top-level keys', () => {
   const storage = installMemoryLocalStorage();
   const brain = createBrainLibraryItemFromAgent(
     'Unexpected Envelope Key',
-    createCanonicalV2Agent(1, 'Unexpected Envelope Key'),
+    createCanonicalDocument(1, 'Unexpected Envelope Key'),
     WORLD_REGISTRY
   );
   storage.setItem(
     BRAIN_LIBRARY_STORAGE_KEY,
     JSON.stringify({
-      storageVersion: 1,
+      storageVersion: 2,
       savedAt: new Date().toISOString(),
       brains: [brain],
       dirty: true,
@@ -165,7 +190,7 @@ test('Brain Library storage quarantines structurally invalid non-canonical paylo
   storage.setItem(
     BRAIN_LIBRARY_STORAGE_KEY,
     JSON.stringify({
-      storageVersion: 1,
+      storageVersion: 2,
       savedAt: new Date().toISOString(),
       brains: [
         {
@@ -198,11 +223,11 @@ test('Brain Library storage rejects canonical records with unexpected top-level 
   storage.setItem(
     BRAIN_LIBRARY_STORAGE_KEY,
     JSON.stringify({
-      storageVersion: 1,
+      storageVersion: 2,
       savedAt: new Date().toISOString(),
       brains: [
         {
-          agent: createCanonicalV2Agent(1, 'Record Dirty Key'),
+          agent: createCanonicalDocument(1, 'Record Dirty Key'),
           dirty: true,
         },
       ],
@@ -221,7 +246,7 @@ test('Brain Library storage rejects canonical records with unexpected top-level 
 test('Brain Library storage reports LocalStorage capacity write failures', () => {
   const storage = installMemoryLocalStorage();
   storage.failWrites = true;
-  const record = createBrainLibraryItemFromAgent('Too Large', createCanonicalV2Agent(1, 'Too Large'), WORLD_REGISTRY);
+  const record = createBrainLibraryItemFromAgent('Too Large', createCanonicalDocument(1, 'Too Large'), WORLD_REGISTRY);
 
   assert.throws(
     () => saveBrainLibrary([record], WORLD_REGISTRY),
@@ -233,7 +258,7 @@ test('Brain Library save rejects records with unexpected top-level keys instead 
   installMemoryLocalStorage();
   const record = createBrainLibraryItemFromAgent(
     'Save Dirty Key',
-    createCanonicalV2Agent(1, 'Save Dirty Key'),
+    createCanonicalDocument(1, 'Save Dirty Key'),
     WORLD_REGISTRY
   );
   const dirtyRecord = {
@@ -247,10 +272,10 @@ test('Brain Library save rejects records with unexpected top-level keys instead 
   );
 });
 
-test('Brain Library storage rejects canonical-envelope payloads when AgentIR is non-canonical', () => {
+test('Brain Library storage rejects canonical-envelope payloads when the document is non-canonical', () => {
   const storage = installMemoryLocalStorage();
-  const agent = createCanonicalV2Agent(2, 'Canonical Rewrite');
-  const rawStoredRecord = structuredClone({ agent });
+  const document = createCanonicalDocument(2, 'Canonical Rewrite');
+  const rawStoredRecord = structuredClone({ agent: document });
 
   rawStoredRecord.agent.layout ??= { nodes: {} };
   (rawStoredRecord.agent.layout.nodes as Record<string, Record<string, unknown>>)['neuron-1'] = {
@@ -261,15 +286,15 @@ test('Brain Library storage rejects canonical-envelope payloads when AgentIR is 
     expanded: true,
   };
   (rawStoredRecord.agent.layout as typeof rawStoredRecord.agent.layout & {
-    viewportByContainerId?: Record<string, { x: number; y: number; scale: number }>;
-  }).viewportByContainerId = {
+    viewportByGroupId?: Record<string, { x: number; y: number; scale: number }>;
+  }).viewportByGroupId = {
     root: { x: 12, y: 34, scale: 1.5 },
   };
 
   storage.setItem(
     BRAIN_LIBRARY_STORAGE_KEY,
     JSON.stringify({
-      storageVersion: 1,
+      storageVersion: 2,
       savedAt: new Date().toISOString(),
       brains: [rawStoredRecord],
     })
@@ -278,44 +303,43 @@ test('Brain Library storage rejects canonical-envelope payloads when AgentIR is 
   const loaded = loadBrainLibraryWithStatus(WORLD_REGISTRY);
 
   assert.equal(loaded.status.state, 'recovered');
-  assert.match(loaded.status.message ?? '', /仅支持当前 AgentIR 规范/);
+  assert.match(loaded.status.message ?? '', /仅支持当前矩阵式 Agent 文档规范/);
   assert.equal(loaded.brains.length, 0);
   assert.equal(storage.getItem(BRAIN_LIBRARY_STORAGE_KEY), null);
   assert.ok(storage.getItem(BRAIN_LIBRARY_CORRUPT_STORAGE_KEY));
 });
 
 test('Brain Library record creation rejects non-canonical layout fields instead of stripping them', () => {
-  const agent = createCanonicalV2Agent(1, 'Layout Payload Validation');
+  const document = createCanonicalDocument(1, 'Layout Payload Validation');
   const candidate = {
-    ...agent,
+    ...document,
     layout: {
       nodes: {
-        ...(agent.layout?.nodes ?? {}),
+        ...(document.layout?.nodes ?? {}),
       },
-      viewportByContainerId: {
+      viewportByGroupId: {
         root: { x: 10, y: 20, scale: 1.2 },
       },
     },
-  } as typeof agent & {
-    layout: typeof agent.layout & {
-      viewportByContainerId: Record<string, { x: number; y: number; scale: number }>;
+  } as typeof document & {
+    layout: typeof document.layout & {
+      viewportByGroupId: Record<string, { x: number; y: number; scale: number }>;
     };
   };
 
   assert.equal(isValidBrainLibraryAgentPayload(candidate, WORLD_REGISTRY), false);
   assert.throws(
     () => createBrainLibraryItemFromAgent('Normalized Layout', candidate, WORLD_REGISTRY),
-    /仅支持当前 AgentIR 规范/
+    /仅支持当前矩阵式 Agent 文档规范/
   );
 });
 
-test('Brain Library canonical record storage rejects leaked non-canonical body fields on load', () => {
+test('Brain Library canonical record storage rejects leaked non-canonical document fields on load', () => {
   const storage = installMemoryLocalStorage();
-  const brain = createCanonicalV2Agent(2, 'Canonical Legacy Leak');
-  const leakedBrain = {
-    ...brain,
+  const document = createCanonicalDocument(2, 'Canonical Legacy Leak');
+  const leakedDocument = {
+    ...document,
     body: {
-      ...brain.body,
       visionCellCount: 2,
     },
   };
@@ -323,11 +347,11 @@ test('Brain Library canonical record storage rejects leaked non-canonical body f
   storage.setItem(
     BRAIN_LIBRARY_STORAGE_KEY,
     JSON.stringify({
-      storageVersion: 1,
+      storageVersion: 2,
       savedAt: new Date().toISOString(),
       brains: [
         {
-          agent: leakedBrain,
+          agent: leakedDocument,
         },
       ],
     })
@@ -336,14 +360,43 @@ test('Brain Library canonical record storage rejects leaked non-canonical body f
   const loaded = loadBrainLibraryWithStatus(WORLD_REGISTRY);
 
   assert.equal(loaded.status.state, 'recovered');
-  assert.match(loaded.status.message ?? '', /仅支持当前 AgentIR 规范/);
+  assert.match(loaded.status.message ?? '', /仅支持当前矩阵式 Agent 文档规范/);
   assert.equal(loaded.brains.length, 0);
   assert.equal(storage.getItem(BRAIN_LIBRARY_STORAGE_KEY), null);
   assert.ok(storage.getItem(BRAIN_LIBRARY_CORRUPT_STORAGE_KEY));
 });
 
+test('Brain Library storage rejects matrix shape mismatches even when other fields look canonical', () => {
+  const storage = installMemoryLocalStorage();
+  const document = createCanonicalDocument(1, 'Broken Matrix Shape');
+  const brokenDocument = {
+    ...document,
+    chem: [...document.chem, Array.from({ length: document.nodes.length + 1 }, () => 0)],
+  };
+
+  storage.setItem(
+    BRAIN_LIBRARY_STORAGE_KEY,
+    JSON.stringify({
+      storageVersion: 2,
+      savedAt: new Date().toISOString(),
+      brains: [
+        {
+          agent: brokenDocument,
+        },
+      ],
+    })
+  );
+
+  const loaded = loadBrainLibraryWithStatus(WORLD_REGISTRY);
+
+  assert.equal(loaded.status.state, 'recovered');
+  assert.match(loaded.status.message ?? '', /仅支持当前矩阵式 Agent 文档规范/);
+  assert.equal(loaded.brains.length, 0);
+  assert.ok(storage.getItem(BRAIN_LIBRARY_CORRUPT_STORAGE_KEY));
+});
+
 test('renameBrainLibraryItem updates canonical agent metadata only once', () => {
-  const record = createBrainLibraryItemFromAgent('Rename Source', createCanonicalV2Agent(1, 'Rename Source'), WORLD_REGISTRY);
+  const record = createBrainLibraryItemFromAgent('Rename Source', createCanonicalDocument(1, 'Rename Source'), WORLD_REGISTRY);
 
   const [renamed] = renameBrainLibraryItem([record], record.agent.metadata.id, 'Renamed Brain');
   assert.ok(renamed);
@@ -351,10 +404,10 @@ test('renameBrainLibraryItem updates canonical agent metadata only once', () => 
 });
 
 test('upsertBrainLibraryItemAgent updates canonical agent metadata timestamps', () => {
-  const record = createBrainLibraryItemFromAgent('Upsert Source', createCanonicalV2Agent(1, 'Upsert Source'), WORLD_REGISTRY);
+  const record = createBrainLibraryItemFromAgent('Upsert Source', createCanonicalDocument(1, 'Upsert Source'), WORLD_REGISTRY);
   const replacement = createBrainLibraryItemFromAgent(
     'Replacement Draft',
-    createCanonicalV2Agent(1, 'Replacement Draft'),
+    createCanonicalDocument(1, 'Replacement Draft'),
     WORLD_REGISTRY
   ).agent;
 

@@ -1,4 +1,4 @@
-import type { AgentIRSummary, AgentValidationIssue } from '../domain/brain';
+import type { MatrixAgentSummary, MatrixValidationIssue } from '../domain/brain';
 
 export interface AgentRuntimeActivitySnapshot {
   activeNodeIds: string[];
@@ -6,21 +6,21 @@ export interface AgentRuntimeActivitySnapshot {
 
 export interface AgentDraftStatus {
   state: 'structurally-valid' | 'invalid';
-  summary: AgentIRSummary;
-  issues: AgentValidationIssue[];
+  summary: MatrixAgentSummary;
+  issues: MatrixValidationIssue[];
   message: string | null;
 }
 
 export type AgentRuntimeStatus =
   | {
       state: 'applied';
-      appliedSummary: AgentIRSummary;
+      appliedSummary: MatrixAgentSummary;
       issues: [];
       message: null;
     }
   | {
       state: 'invalid';
-      appliedSummary: AgentIRSummary;
-      issues: AgentValidationIssue[];
+      appliedSummary: MatrixAgentSummary;
+      issues: MatrixValidationIssue[];
       message: string;
     };

@@ -1,9 +1,9 @@
 import type { Agent } from '../../types/simulation';
-import type { AgentWorldInputSignalMap } from '../brain';
+import type { MatrixWorldInputSignalMap } from '../brain';
 import type { WorldControlCommand } from './actionAdapter';
 
 export interface WorldInputSignalProvider {
-  resolve(agent: Agent): AgentWorldInputSignalMap;
+  resolve(agent: Agent): MatrixWorldInputSignalMap;
 }
 
 export interface WorldControlCommandApplier {
@@ -18,7 +18,7 @@ export interface MovementWorldControlBindings {
 
 export const createVisionCellWorldInputSignalProvider = (): WorldInputSignalProvider => ({
   resolve(agent) {
-    const sensoryInputs: AgentWorldInputSignalMap = {};
+    const sensoryInputs: MatrixWorldInputSignalMap = {};
 
     for (const [cellIndex, cell] of agent.visionCells.entries()) {
       sensoryInputs[`vision.R.${cellIndex}`] = cell.color.r;

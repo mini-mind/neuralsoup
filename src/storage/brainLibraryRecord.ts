@@ -1,12 +1,15 @@
 import {
-  type AgentIR,
+  MATRIX_AGENT_FORMAT_VERSION,
+  MATRIX_AGENT_SCHEMA,
+  cloneMatrixAgentDocument,
+  validateMatrixDocument,
   type AgentMetadata,
+  type MatrixAgentDocument,
   type WorldRegistry,
-  validateAgentIR,
 } from '../domain/brain';
 
 export interface BrainLibraryRecord {
-  agent: AgentIR;
+  agent: MatrixAgentDocument;
 }
 
 type AgentMetadataShape = {
@@ -45,36 +48,93 @@ const isCanonicalAgentMetadataShape = (value: unknown): value is AgentMetadataSh
     (Array.isArray((value as { tags?: unknown[] }).tags) &&
       ((value as { tags?: unknown[] }).tags ?? []).every((tag) => typeof tag === 'string')));
 
-const isCanonicalBodyInputEndpointShape = (value: unknown): boolean =>
+const isCanonicalChemParamsShape = (value: unknown): boolean =>
   isObject(value) &&
-  hasOnlyKeys(value, ['id', 'source', 'worldPort', 'scale']) &&
-  typeof value.id === 'string' &&
-  typeof value.source === 'string' &&
-  (value.worldPort === undefined || typeof value.worldPort === 'string') &&
-  isFiniteNumber(value.scale);
+  hasOnlyKeys(value, ['tauRiseMs', 'tauDecayMs', 'delayMs', 'eExc', 'eInh']) &&
+  isFiniteNumber(value.tauRiseMs) &&
+  isFiniteNumber(value.tauDecayMs) &&
+  isFiniteNumber(value.delayMs) &&
+  isFiniteNumber(value.eExc) &&
+  isFiniteNumber(value.eInh);
 
-const isCanonicalBodyOutputEndpointShape = (value: unknown): boolean =>
+const isCanonicalMatrixShape = (matrix: unknown, size: number): boolean =>
+  Array.isArray(matrix) &&
+  matrix.length === size &&
+  matrix.every(
+    (row) => Array.isArray(row) && row.length === size && row.every((entry) => isFiniteNumber(entry))
+  );
+
+const isCanonicalNodeShape = (value: unknown): boolean => {
+  if (!isObject(value) || typeof value.id !== 'string') {
+    return false;
+  }
+
+  if (value.kind === 'neuron') {
+    return (
+      hasOnlyKeys(value, ['id', 'kind', 'label', 'params', 'initialState']) &&
+      (value.label === undefined || typeof value.label === 'string') &&
+      isObject(value.params) &&
+      hasOnlyKeys(value.params, ['a', 'b', 'c', 'd', 'threshold']) &&
+      isFiniteNumber(value.params.a) &&
+      isFiniteNumber(value.params.b) &&
+      isFiniteNumber(value.params.c) &&
+      isFiniteNumber(value.params.d) &&
+      isFiniteNumber(value.params.threshold) &&
+      isObject(value.initialState) &&
+      hasOnlyKeys(value.initialState, ['v', 'u']) &&
+      isFiniteNumber(value.initialState.v) &&
+      (value.initialState.u === undefined || isFiniteNumber(value.initialState.u))
+    );
+  }
+
+  if (value.kind === 'input') {
+    return (
+      hasOnlyKeys(value, ['id', 'kind', 'label', 'source']) &&
+      (value.label === undefined || typeof value.label === 'string') &&
+      typeof value.source === 'string'
+    );
+  }
+
+  if (value.kind === 'output') {
+    return (
+      hasOnlyKeys(value, ['id', 'kind', 'label', 'target', 'decayPerSecond']) &&
+      (value.label === undefined || typeof value.label === 'string') &&
+      typeof value.target === 'string' &&
+      isFiniteNumber(value.decayPerSecond)
+    );
+  }
+
+  return false;
+};
+
+const isCanonicalGroupShape = (value: unknown): boolean =>
   isObject(value) &&
-  hasOnlyKeys(value, ['id', 'target', 'worldPort', 'decayPerSecond']) &&
+  hasOnlyKeys(value, ['id', 'label', 'children']) &&
   typeof value.id === 'string' &&
-  typeof value.target === 'string' &&
-  (value.worldPort === undefined || typeof value.worldPort === 'string') &&
-  isFiniteNumber(value.decayPerSecond);
+  (value.label === undefined || typeof value.label === 'string') &&
+  Array.isArray(value.children) &&
+  value.children.every(
+    (child) =>
+      isObject(child) &&
+      hasOnlyKeys(child, ['scope', 'nodeId']) &&
+      (child.scope === 'neuron' || child.scope === 'signal' || child.scope === 'group') &&
+      typeof child.nodeId === 'string'
+  );
 
-const isCanonicalBodyMappingShape = (value: unknown): boolean =>
-  isObject(value) &&
-  hasOnlyKeys(value, ['id', 'kind', 'endpointId', 'nodeId']) &&
-  typeof value.id === 'string' &&
-  (value.kind === 'input' || value.kind === 'output') &&
-  typeof value.endpointId === 'string' &&
-  typeof value.nodeId === 'string';
-
-const isCanonicalAgentShape = (agent: unknown): boolean => {
+/**
+ * 矩阵式 Agent 文档的 canonical 形状校验：只看键集与字段类型/有限性，
+ * 语义合法性（矩阵条目约束、io 绑定、分组树）交给 validateMatrixDocument。
+ */
+const isCanonicalAgentShape = (agent: unknown): agent is MatrixAgentDocument => {
   if (!isObject(agent)) {
     return false;
   }
 
-  if (!hasOnlyKeys(agent, ['metadata', 'body', 'brain', 'connections', 'layout'])) {
+  if (!hasOnlyKeys(agent, ['schema', 'formatVersion', 'metadata', 'nodes', 'chem', 'gap', 'chemParams', 'groups', 'rootGroupId', 'layout'])) {
+    return false;
+  }
+
+  if (agent.schema !== MATRIX_AGENT_SCHEMA || agent.formatVersion !== MATRIX_AGENT_FORMAT_VERSION) {
     return false;
   }
 
@@ -83,98 +143,14 @@ const isCanonicalAgentShape = (agent: unknown): boolean => {
   }
 
   if (
-    !isObject(agent.body) ||
-    !hasOnlyKeys(agent.body, ['inputEndpoints', 'outputEndpoints', 'mappings']) ||
-    !Array.isArray(agent.body.inputEndpoints) ||
-    !agent.body.inputEndpoints.every((endpoint) => isCanonicalBodyInputEndpointShape(endpoint)) ||
-    !Array.isArray(agent.body.outputEndpoints) ||
-    !agent.body.outputEndpoints.every((endpoint) => isCanonicalBodyOutputEndpointShape(endpoint)) ||
-    !Array.isArray(agent.body.mappings) ||
-    !agent.body.mappings.every((mapping) => isCanonicalBodyMappingShape(mapping))
-  ) {
-    return false;
-  }
-
-  if (
-    !isObject(agent.brain) ||
-    !hasOnlyKeys(agent.brain, ['neuronModels', 'synapseModels', 'neurons', 'containers', 'rootContainerId']) ||
-    typeof agent.brain.rootContainerId !== 'string' ||
-    !Array.isArray(agent.brain.neuronModels) ||
-    agent.brain.neuronModels.length < 1 ||
-    !Array.isArray(agent.brain.synapseModels) ||
-    agent.brain.synapseModels.length < 1 ||
-    !Array.isArray(agent.brain.neurons) ||
-    !Array.isArray(agent.brain.containers)
-  ) {
-    return false;
-  }
-
-  if (
-    !agent.brain.neurons.every(
-      (neuron) =>
-        isObject(neuron) &&
-        hasOnlyKeys(neuron, ['id', 'label', 'neuronModelId', 'parameterOverrides', 'initialState']) &&
-        typeof neuron.id === 'string' &&
-        (neuron.label === undefined || typeof neuron.label === 'string') &&
-        typeof neuron.neuronModelId === 'string' &&
-        neuron.neuronModelId.trim().length > 0 &&
-        (neuron.parameterOverrides === undefined || isObject(neuron.parameterOverrides)) &&
-        isObject(neuron.initialState) &&
-        hasOnlyKeys(neuron.initialState, ['v', 'u']) &&
-        isFiniteNumber(neuron.initialState.v) &&
-        (neuron.initialState.u === undefined || isFiniteNumber(neuron.initialState.u))
-    )
-  ) {
-    return false;
-  }
-
-  if (
-    !agent.brain.containers.every(
-      (container) =>
-        isObject(container) &&
-        hasOnlyKeys(container, ['id', 'label', 'children']) &&
-        typeof container.id === 'string' &&
-        (container.label === undefined || typeof container.label === 'string') &&
-        Array.isArray(container.children) &&
-        container.children.every(
-          (child) =>
-            isObject(child) &&
-            hasOnlyKeys(child, ['scope', 'nodeId']) &&
-            (child.scope === 'brain' || child.scope === 'signal' || child.scope === 'container') &&
-            typeof child.nodeId === 'string'
-        )
-    )
-  ) {
-    return false;
-  }
-
-  if (
-    !Array.isArray(agent.connections) ||
-    !agent.connections.every(
-      (connection) =>
-        isObject(connection) &&
-        hasOnlyKeys(connection, [
-          'id',
-          'from',
-          'to',
-          'synapseModelId',
-          'parameterOverrides',
-        ]) &&
-        typeof connection.id === 'string' &&
-        typeof connection.synapseModelId === 'string' &&
-        connection.synapseModelId.trim().length > 0 &&
-        (connection.parameterOverrides === undefined || isObject(connection.parameterOverrides)) &&
-        isObject(connection.from) &&
-        hasOnlyKeys(connection.from, ['scope', 'nodeId', 'portId']) &&
-        ['bodyInput', 'bodyOutput', 'brain'].includes(String(connection.from.scope)) &&
-        typeof connection.from.nodeId === 'string' &&
-        (connection.from.portId === undefined || typeof connection.from.portId === 'string') &&
-        isObject(connection.to) &&
-        hasOnlyKeys(connection.to, ['scope', 'nodeId', 'portId']) &&
-        ['bodyInput', 'bodyOutput', 'brain'].includes(String(connection.to.scope)) &&
-        typeof connection.to.nodeId === 'string' &&
-        (connection.to.portId === undefined || typeof connection.to.portId === 'string')
-    )
+    !Array.isArray(agent.nodes) ||
+    !agent.nodes.every((node) => isCanonicalNodeShape(node)) ||
+    !isCanonicalMatrixShape(agent.chem, agent.nodes.length) ||
+    !isCanonicalMatrixShape(agent.gap, agent.nodes.length) ||
+    !isCanonicalChemParamsShape(agent.chemParams) ||
+    !Array.isArray(agent.groups) ||
+    !agent.groups.every((group) => isCanonicalGroupShape(group)) ||
+    typeof agent.rootGroupId !== 'string'
   ) {
     return false;
   }
@@ -191,56 +167,8 @@ const isCanonicalAgentShape = (agent: unknown): boolean => {
   );
 };
 
-const cloneCanonicalAgent = (agent: AgentIR): AgentIR => ({
-  ...agent,
-  metadata: {
-    ...agent.metadata,
-    description: agent.metadata.description,
-    tags: agent.metadata.tags ? [...agent.metadata.tags] : undefined,
-  },
-  body: {
-    ...agent.body,
-    inputEndpoints: agent.body.inputEndpoints.map((endpoint) => ({ ...endpoint })),
-    outputEndpoints: agent.body.outputEndpoints.map((endpoint) => ({ ...endpoint })),
-    mappings: agent.body.mappings.map((mapping) => ({ ...mapping })),
-  },
-  brain: {
-    ...agent.brain,
-    neuronModels: agent.brain.neuronModels.map((model) => ({
-      id: model.id,
-      family: model.family,
-      label: model.label,
-      params: { ...model.params },
-    })),
-    synapseModels: structuredClone(agent.brain.synapseModels),
-    neurons: agent.brain.neurons.map((neuron) => ({
-      ...neuron,
-      parameterOverrides: neuron.parameterOverrides ? { ...neuron.parameterOverrides } : undefined,
-      initialState: { ...neuron.initialState },
-    })),
-    containers: agent.brain.containers.map((container) => ({
-      ...container,
-      children: container.children.map((child) => ({ ...child })),
-    })),
-  },
-  connections: agent.connections.map((connection) => ({
-    ...connection,
-    parameterOverrides: connection.parameterOverrides ? { ...connection.parameterOverrides } : undefined,
-    from: { ...connection.from },
-    to: { ...connection.to },
-  })),
-  layout: agent.layout
-    ? {
-        ...agent.layout,
-        nodes: Object.fromEntries(
-          Object.entries(agent.layout.nodes).map(([nodeId, state]) => [
-            nodeId,
-            { ...state, position: state.position ? { ...state.position } : undefined },
-          ])
-        ),
-      }
-    : undefined,
-});
+const cloneCanonicalAgent = (agent: MatrixAgentDocument): MatrixAgentDocument =>
+  cloneMatrixAgentDocument(agent);
 
 export const isAgentMetadata = (value: unknown): value is AgentMetadataShape =>
   isObject(value) &&
@@ -252,9 +180,9 @@ export const isAgentMetadata = (value: unknown): value is AgentMetadataShape =>
 export const isValidBrainLibraryAgentPayload = (
   agent: unknown,
   worldRegistry: WorldRegistry
-): agent is AgentIR =>
+): agent is MatrixAgentDocument =>
   isCanonicalAgentShape(agent) &&
-  validateAgentIR(agent as unknown as AgentIR, worldRegistry).length === 0;
+  validateMatrixDocument(agent, worldRegistry).length === 0;
 
 export const isBrainLibraryStoredRecord = (
   value: unknown,
@@ -267,7 +195,7 @@ export const isBrainLibraryStoredRecord = (
   isValidBrainLibraryAgentPayload((value as { agent?: unknown }).agent, worldRegistry);
 
 export const normalizeCanonicalBrainLibraryRecord = (
-  agent: AgentIR,
+  agent: MatrixAgentDocument,
   metadataOverride?: AgentMetadata
 ): BrainLibraryRecord => {
   const metadata = metadataOverride ?? { ...agent.metadata };
@@ -285,27 +213,27 @@ export const normalizeCanonicalBrainLibraryRecord = (
 };
 
 const assertValidBrainLibraryAgent = (
-  agent: AgentIR,
+  agent: MatrixAgentDocument,
   worldRegistry: WorldRegistry,
   context: string
 ): void => {
   if (!isCanonicalAgentShape(agent)) {
-    throw new Error(`Brain Library ${context}失败：仅支持当前 AgentIR 规范。`);
+    throw new Error(`Brain Library ${context}失败：仅支持当前矩阵式 Agent 文档规范（${MATRIX_AGENT_SCHEMA}）。`);
   }
 
-  const issues = validateAgentIR(agent, worldRegistry);
+  const issues = validateMatrixDocument(agent, worldRegistry);
   if (issues.length === 0) {
     return;
   }
 
   throw new Error(
-    `Brain Library ${context}失败：当前 AgentIR 无效。${issues.map((issue) => issue.message).join(' | ')}`
+    `Brain Library ${context}失败：当前矩阵式 Agent 文档无效。${issues.map((issue) => issue.message).join(' | ')}`
   );
 };
 
 export const createBrainLibraryItemFromAgent = (
   name: string,
-  agent: AgentIR,
+  agent: MatrixAgentDocument,
   worldRegistry: WorldRegistry
 ): BrainLibraryRecord => {
   assertValidBrainLibraryAgent(agent, worldRegistry, '保存');
@@ -322,7 +250,7 @@ export const createBrainLibraryItemFromAgent = (
 export const upsertBrainLibraryItemAgent = (
   brains: BrainLibraryRecord[],
   brainId: string,
-  agent: AgentIR,
+  agent: MatrixAgentDocument,
   worldRegistry: WorldRegistry,
   updatedAt?: string
 ): BrainLibraryRecord[] => {

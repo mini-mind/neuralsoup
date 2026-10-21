@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { clampZoom } from '../editor/graph/tools/canvasGeometry';
 import type {
   GraphCanvasSessionState,
@@ -26,6 +26,12 @@ export const useScopedGraphCanvasSession = ({
   setCanvasSession,
 }: UseScopedGraphCanvasSessionOptions) => {
   const activeCanvasScopeKeyRef = useRef<string | null>(null);
+  // canvasSession 的最新值走 ref：setter 保持身份稳定，
+  // 否则下游 callbacks/cancelSession 每次会话变化都重建，引发被动 discard 渲染循环。
+  const canvasSessionRef = useRef(canvasSession);
+  useEffect(() => {
+    canvasSessionRef.current = canvasSession;
+  }, [canvasSession]);
   const viewportStateByScopeKeyRef = useRef<
     Map<string, { session: GraphCanvasSessionState; metrics: GraphCanvasViewportMetrics | null }>
   >(new Map());
@@ -43,14 +49,14 @@ export const useScopedGraphCanvasSession = ({
         viewportStateByScopeKeyRef.current.set(activeScopeKey, {
           session: {
             viewport: offset,
-            scale: currentRecord?.session.scale ?? canvasSession.scale,
+            scale: currentRecord?.session.scale ?? canvasSessionRef.current.scale,
           },
           metrics: currentRecord?.metrics ?? null,
         });
       }
       setCanvasViewport(offset);
     },
-    [canvasSession.scale, setCanvasViewport]
+    [setCanvasViewport]
   );
 
   const setScopedCanvasScale = useCallback(
@@ -61,7 +67,7 @@ export const useScopedGraphCanvasSession = ({
         const currentRecord = viewportStateByScopeKeyRef.current.get(activeScopeKey);
         viewportStateByScopeKeyRef.current.set(activeScopeKey, {
           session: {
-            viewport: currentRecord?.session.viewport ?? canvasSession.viewport,
+            viewport: currentRecord?.session.viewport ?? canvasSessionRef.current.viewport,
             scale: normalizedScale,
           },
           metrics: currentRecord?.metrics ?? null,
@@ -69,7 +75,7 @@ export const useScopedGraphCanvasSession = ({
       }
       setCanvasScale(normalizedScale);
     },
-    [canvasSession.viewport, setCanvasScale]
+    [setCanvasScale]
   );
 
   const setScopedCanvasSession = useCallback(

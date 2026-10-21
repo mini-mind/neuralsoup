@@ -1,8 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import SimulationCanvas from './components/SimulationCanvas';
-import {
-  type AgentIR,
-} from './domain/brain';
+import type { MatrixAgentDocument } from './domain/brain';
 import { VISION_ACTION_HOST_PROFILE } from './host';
 import type { SimulationControlMode } from './domain/world';
 import BrainLibraryModal from './components/editor/BrainLibraryModal';
@@ -17,6 +15,7 @@ import type {
 import {
   GRAPH_DRAFT_ONLY_CHANGE,
 } from './components/hooks/graphDocumentChangePolicy';
+import { withChemEntry } from './domain/brain';
 import { loadBrainLibraryWithStatus } from './storage/brainLibraryStorage';
 import { useBrainLibraryCoordinator } from './components/hooks/useBrainLibraryCoordinator';
 import { useGlobalRuntimeHotkeys } from './components/hooks/useGlobalRuntimeHotkeys';
@@ -51,20 +50,20 @@ const App: React.FC = () => {
   const hostProfile = VISION_ACTION_HOST_PROFILE;
   const worldRegistry = hostProfile.worldRegistry;
   const initialBrainLibraryLoad = useRef(loadBrainLibraryWithStatus(worldRegistry)).current;
-  const initialAgentDocument = hostProfile.createSeedAgentIR(36, '当前 Agent');
+  const initialAgentDocument = hostProfile.createSeedAgentDocument(36, '当前 Agent');
   const isE2ETestMode = import.meta.env.MODE === 'test' || import.meta.env.VITE_E2E === 'true';
-  const pendingRuntimeInstallRequestRef = useRef<AgentIR | null>(null);
+  const pendingRuntimeInstallRequestRef = useRef<MatrixAgentDocument | null>(null);
   const pendingPersistActiveBrainRef = useRef<{
-    agent: AgentIR;
+    document: MatrixAgentDocument;
     updatedAt: string;
   } | null>(null);
-  const runtimeInstallRequestHandlerRef = useRef<(agent: AgentIR) => void>((agent) => {
-    pendingRuntimeInstallRequestRef.current = agent;
+  const runtimeInstallRequestHandlerRef = useRef<(document: MatrixAgentDocument) => void>((document) => {
+    pendingRuntimeInstallRequestRef.current = document;
   });
   const persistActiveBrainAgentRef = useRef<
-    (agent: AgentIR, updatedAt: string) => void
-  >((agent, updatedAt) => {
-    pendingPersistActiveBrainRef.current = { agent, updatedAt };
+    (document: MatrixAgentDocument, updatedAt: string) => void
+  >((document, updatedAt) => {
+    pendingPersistActiveBrainRef.current = { document, updatedAt };
   });
   const {
     appRef,
@@ -93,11 +92,9 @@ const App: React.FC = () => {
     syncAgentParametersFromBrain,
     draftProjectedVisionCellCount,
     agentDraftStatus,
-    bodyEndpointValidation,
     hasUnsavedDraftChanges: hasUnsavedWorkspaceChanges,
     handleAgentParametersChange,
     handleAgentChange,
-    handleGraphAgentChange,
     handleDraftAgentParametersChange,
     applyDraftAgentParameters,
     resetDraftAgentParameters,
@@ -106,11 +103,11 @@ const App: React.FC = () => {
     defaultAgentParameters: DEFAULT_AGENT_PARAMETERS,
     worldRegistry,
     hostProfile,
-    onRuntimeInstallRequest: (agent) => {
-      runtimeInstallRequestHandlerRef.current(agent);
+    onRuntimeInstallRequest: (document) => {
+      runtimeInstallRequestHandlerRef.current(document);
     },
-    onPersistActiveBrainAgent: (agent, updatedAt) => {
-      persistActiveBrainAgentRef.current(agent, updatedAt);
+    onPersistActiveBrainAgent: (document, updatedAt) => {
+      persistActiveBrainAgentRef.current(document, updatedAt);
     },
   });
   const {
@@ -184,24 +181,24 @@ const App: React.FC = () => {
       setDraftAgentDocument(brain.agent);
       setDraftGraphStatusOverride(null);
     },
-    onRenameActiveBrainMetadata: (_brainId, agent) => {
-      setCurrentAgentDocument((currentAgent) => ({
-        ...currentAgent,
-        metadata: { ...agent.metadata },
+    onRenameActiveBrainMetadata: (_brainId, document) => {
+      setCurrentAgentDocument((currentDocument) => ({
+        ...currentDocument,
+        metadata: { ...document.metadata },
       }));
-      setRuntimeInstallRequest((currentAgent) => ({
-        ...currentAgent,
-        metadata: { ...agent.metadata },
+      setRuntimeInstallRequest((currentDocument) => ({
+        ...currentDocument,
+        metadata: { ...document.metadata },
       }));
-      setDraftAgentDocument((currentAgent) => ({
-        ...currentAgent,
-        metadata: { ...agent.metadata },
+      setDraftAgentDocument((currentDocument) => ({
+        ...currentDocument,
+        metadata: { ...document.metadata },
       }));
     },
-    onDeleteActiveBrainFallback: (fallbackAgent) => {
-      setCurrentAgentDocument(fallbackAgent);
-      setRuntimeInstallRequest(fallbackAgent);
-      setDraftAgentDocument(fallbackAgent);
+    onDeleteActiveBrainFallback: (fallbackDocument) => {
+      setCurrentAgentDocument(fallbackDocument);
+      setRuntimeInstallRequest(fallbackDocument);
+      setDraftAgentDocument(fallbackDocument);
       setDraftGraphStatusOverride(null);
       resetRuntimeForBrainSwitch();
     },
@@ -218,8 +215,8 @@ const App: React.FC = () => {
   useEffect(() => {
     persistActiveBrainAgentRef.current = persistActiveBrainAgent;
     if (pendingPersistActiveBrainRef.current) {
-      const { agent, updatedAt } = pendingPersistActiveBrainRef.current;
-      persistActiveBrainAgent(agent, updatedAt);
+      const { document, updatedAt } = pendingPersistActiveBrainRef.current;
+      persistActiveBrainAgent(document, updatedAt);
       pendingPersistActiveBrainRef.current = null;
     }
   }, [persistActiveBrainAgent]);
@@ -241,94 +238,60 @@ const App: React.FC = () => {
 
     window.__NEURALSOUP_TEST_API__ = {
       injectValidDraftOnly: () => {
-        const currentAgent = draftAgentDocumentRef.current;
-        if (currentAgent.connections.some((connection) => connection.id === 'test-valid-draft-link-vision-R-0-neuron-2')) {
-          return;
-        }
         handleAgentChange(
-          (current) => ({
-            ...current,
-            connections: [
-              ...current.connections,
-              {
-                id: 'test-valid-draft-link-vision-R-0-neuron-2',
-                from: {
-                  scope: 'bodyInput',
-                  nodeId: 'vision-R-0',
-                  portId: 'out',
-                },
-                to: {
-                  scope: 'brain',
-                  nodeId: 'neuron-2',
-                  portId: 'dendrite',
-                },
-                synapseModelId: 'seed.synapse.static-current.v1',
-                parameterOverrides: {
-                  weight: 1,
-                },
-              },
-            ],
-          }),
+          (current) => {
+            const sourceIndex = current.nodes.findIndex((node) => node.id === 'vision-R-0');
+            const targetIndex = current.nodes.findIndex((node) => node.id === 'neuron-2');
+            if (sourceIndex < 0 || targetIndex < 0) {
+              return current;
+            }
+            if (current.chem[sourceIndex][targetIndex] !== 0) {
+              return current;
+            }
+
+            return withChemEntry(current, sourceIndex, targetIndex, 1);
+          },
           GRAPH_DRAFT_ONLY_CHANGE
         );
       },
       injectInvalidGraphDraft: () => {
-        const currentAgent = draftAgentDocumentRef.current;
-        const firstConnection = currentAgent.connections[0];
-        if (!firstConnection) {
-          return;
-        }
-        if (currentAgent.connections.some((connection) => connection.id === `${firstConnection.id}-invalid-body-output-source`)) {
-          return;
-        }
+        // 输出节点作为化学源：矩阵条目非法，草稿应显示 invalid。
         handleAgentChange(
-          (draftAgent) => ({
-            ...draftAgent,
-            connections: [
-              ...draftAgent.connections,
-              {
-                id: `${firstConnection.id}-invalid-body-output-source`,
-                from: {
-                  scope: 'bodyOutput',
-                  nodeId: 'output-move-forward',
-                  portId: 'out',
-                },
-                to: {
-                  scope: 'brain',
-                  nodeId: firstConnection.to.scope === 'brain' ? firstConnection.to.nodeId : 'neuron-1',
-                  portId: 'dendrite',
-                },
-                synapseModelId: 'seed.synapse.static-current.v1',
-                parameterOverrides: {
-                  weight: 1,
-                },
-              },
-            ],
-          }),
+          (draft) => {
+            const outputIndex = draft.nodes.findIndex((node) => node.id === 'output-move-forward');
+            const targetIndex = draft.nodes.findIndex((node) => node.id === 'neuron-1');
+            if (outputIndex < 0 || targetIndex < 0) {
+              return draft;
+            }
+            if (draft.chem[outputIndex][targetIndex] !== 0) {
+              return draft;
+            }
+
+            return withChemEntry(draft, outputIndex, targetIndex, 1);
+          },
           GRAPH_DRAFT_ONLY_CHANGE
         );
       },
       injectInvalidStructureDraft: () => {
-        const currentAgent = draftAgentDocumentRef.current;
-        if (currentAgent.brain.containers.some((container) => container.id === 'invalid-orphan-group')) {
-          return;
-        }
+        // 挂不到 root 的孤儿分组：结构校验应报 invalid-group-structure。
+        handleAgentChange(
+          (draft) => {
+            if (draft.groups.some((group) => group.id === 'invalid-orphan-group')) {
+              return draft;
+            }
 
-        handleGraphAgentChange(
-          (draftAgent) => ({
-            ...draftAgent,
-            brain: {
-              ...draftAgent.brain,
-              containers: [
-                ...draftAgent.brain.containers,
+            return {
+              ...draft,
+              groups: [
+                ...draft.groups,
                 {
                   id: 'invalid-orphan-group',
                   label: 'Invalid Orphan',
                   children: [],
                 },
               ],
-            },
-          }),
+            };
+          },
           GRAPH_DRAFT_ONLY_CHANGE
         );
       },
@@ -342,7 +305,7 @@ const App: React.FC = () => {
     return () => {
       delete window.__NEURALSOUP_TEST_API__;
     };
-  }, [activeBrainId, agentRuntimeActivity.activeNodeIds, handleAgentChange, handleGraphAgentChange, isE2ETestMode, mirroredGraphPath]);
+  }, [activeBrainId, agentRuntimeActivity.activeNodeIds, currentAgentDocumentRef, draftAgentDocumentRef, handleAgentChange, isE2ETestMode, mirroredGraphPath]);
 
   return (
     <div
@@ -415,7 +378,6 @@ const App: React.FC = () => {
           <span data-testid="vision-cells-value">{agentParameters.visionCells}</span>
           <span data-testid="vision-range-value">{agentParameters.visionRange}</span>
           <span data-testid="vision-angle-value">{agentParameters.visionAngle}</span>
-          <span data-testid="body-ir-validation-count">{bodyEndpointValidation.length}</span>
           <span data-testid="graph-ir-validation-count">{agentDraftStatus.issues.length}</span>
           <span data-testid="graph-ir-runtime-state">{agentRuntimeStatus.state}</span>
           <span data-testid="graph-ir-runtime-validation-count">{agentRuntimeStatus.issues.length}</span>
@@ -424,13 +386,13 @@ const App: React.FC = () => {
           <span data-testid="graph-ir-installed-input-count">{installedGraphSummary.inputSignalCount}</span>
           <span data-testid="graph-ir-installed-neuron-count">{installedGraphSummary.neuronCount}</span>
           <span data-testid="graph-ir-installed-output-count">{installedGraphSummary.outputSignalCount}</span>
-          <span data-testid="graph-ir-installed-link-count">{installedGraphSummary.leafLinkCount}</span>
+          <span data-testid="graph-ir-installed-link-count">{installedGraphSummary.connectionCount}</span>
         </div>
 
         <div className={`content-area ${editorTab === 'settings' ? 'settings-mode' : 'snn-mode'}`}>
           <GraphEditorPanel
             isActive={editorTab === 'graph'}
-            agent={draftAgentDocument}
+            document={draftAgentDocument}
             graphSessionToken={graphEditorSessionToken}
             visionCells={draftProjectedVisionCellCount}
             installedSummary={installedGraphSummary}
@@ -438,7 +400,7 @@ const App: React.FC = () => {
             runtimeStatus={agentRuntimeStatus}
             draftStatus={agentDraftStatus}
             runtimeActivity={agentRuntimeActivity}
-            onAgentChange={handleGraphAgentChange}
+            onDocumentChange={handleAgentChange}
             onMirroredGraphPathSync={syncMirroredGraphPath}
             onBridgePathNavigatorRegister={registerBridgePathNavigator}
           />

@@ -3,11 +3,12 @@ import { CollisionDetector } from '../engine/CollisionDetector';
 import { VisionSystem } from '../engine/VisionSystem';
 import { WorldManager } from '../engine/WorldManager';
 import {
-  AgentValidationError,
-  compileAgentIR,
-  summarizeCompiledAgentProgram,
-  type AgentValidationIssue,
-  type AgentIR,
+  MatrixValidationError,
+  compileMatrixDocument,
+  type MatrixAgentDocument,
+  type MatrixAgentSummary,
+  type MatrixProgram,
+  type MatrixValidationIssue,
   type WorldRegistry,
 } from '../domain/brain';
 import type { Agent, SimulationState, World } from '../types/simulation';
@@ -28,8 +29,8 @@ export interface SimulationSessionDependencies {
   worldManager: WorldManager;
   collisionDetector: CollisionDetector;
   worldRegistry: WorldRegistry;
-  createInitialAgentIR: (visionCells: number) => AgentIR;
-  reconcileAgentIRToWorld: (agent: AgentIR, visionCells: number) => AgentIR;
+  createInitialAgentDocument: (visionCells: number) => MatrixAgentDocument;
+  reconcileAgentDocumentToWorld: (agent: MatrixAgentDocument, visionCells: number) => MatrixAgentDocument;
 }
 
 export interface SimulationSessionOptions {
@@ -50,9 +51,11 @@ export interface SimulationSessionRuntimeConfigSnapshot {
 }
 
 export interface SimulationSessionRuntimeProgramSnapshot {
-  appliedAgentIR: AgentIR;
+  appliedAgentDocument: MatrixAgentDocument;
   appliedSummary: AgentRuntimeStatus['appliedSummary'];
 }
+
+const summarizeCompiledMatrixProgram = (program: MatrixProgram): MatrixAgentSummary => program.summary;
 
 export class SimulationSession {
   private readonly visionSystem: VisionSystem;
@@ -60,13 +63,16 @@ export class SimulationSession {
   private readonly worldManager: WorldManager;
   private readonly collisionDetector: CollisionDetector;
   private readonly worldRegistry: WorldRegistry;
-  private readonly createInitialAgentIR: (visionCells: number) => AgentIR;
-  private readonly reconcileAgentIRToWorld: (agent: AgentIR, visionCells: number) => AgentIR;
+  private readonly createInitialAgentDocument: (visionCells: number) => MatrixAgentDocument;
+  private readonly reconcileAgentDocumentToWorld: (
+    agent: MatrixAgentDocument,
+    visionCells: number
+  ) => MatrixAgentDocument;
   private readonly config: WorldConfig;
 
   private currentControlMode: SimulationControlMode;
-  private currentAgentIR: AgentIR;
-  private appliedAgentIR: AgentIR;
+  private currentAgentDocument: MatrixAgentDocument;
+  private appliedAgentDocument: MatrixAgentDocument;
   private agentRuntimeStatus: AgentRuntimeStatus;
   private lastAppliedSummary: AgentRuntimeStatus['appliedSummary'];
   private keyboardInputState: SimulationSessionInputState = {
@@ -85,17 +91,17 @@ export class SimulationSession {
     this.worldManager = dependencies.worldManager;
     this.collisionDetector = dependencies.collisionDetector;
     this.worldRegistry = dependencies.worldRegistry;
-    this.createInitialAgentIR = dependencies.createInitialAgentIR;
-    this.reconcileAgentIRToWorld = dependencies.reconcileAgentIRToWorld;
+    this.createInitialAgentDocument = dependencies.createInitialAgentDocument;
+    this.reconcileAgentDocumentToWorld = dependencies.reconcileAgentDocumentToWorld;
     this.config = createWorldConfig({
       width: this.worldManager.width,
       height: this.worldManager.height,
       ...options.world
     });
     this.currentControlMode = options.initialControlMode ?? 'keyboard';
-    this.currentAgentIR = this.createInitialAgentIR(this.visionSystem.getVisionCells());
-    this.appliedAgentIR = this.currentAgentIR;
-    this.agentRuntimeStatus = this.createAppliedAgentRuntimeStatus(this.currentAgentIR);
+    this.currentAgentDocument = this.createInitialAgentDocument(this.visionSystem.getVisionCells());
+    this.appliedAgentDocument = this.currentAgentDocument;
+    this.agentRuntimeStatus = this.createAppliedAgentRuntimeStatus(this.currentAgentDocument);
     this.lastAppliedSummary = this.agentRuntimeStatus.appliedSummary;
     this.state = createEmptyWorldState(this.config, this.worldManager.getWorldBounds());
   }
@@ -191,22 +197,24 @@ export class SimulationSession {
     this.keyboardInputState = { ...nextState };
   }
 
-  public setAgentIR(agent: AgentIR): AgentRuntimeStatus {
+  public setAgentDocument(agent: MatrixAgentDocument): AgentRuntimeStatus {
     const mainAgent = this.findMainAgent();
 
     try {
-      const appliedAgent = mainAgent ? this.reconcileAgentIRToWorld(agent, mainAgent.visionCells.length) : agent;
-      const compiledProgram = this.applyCompiledAgentIR(agent, appliedAgent, mainAgent);
+      const appliedAgent = mainAgent
+        ? this.reconcileAgentDocumentToWorld(agent, mainAgent.visionCells.length)
+        : agent;
+      const compiledProgram = this.applyCompiledAgentDocument(agent, appliedAgent, mainAgent);
       return this.setAppliedAgentRuntimeStatusFromProgram(compiledProgram);
     } catch (error) {
-      if (error instanceof AgentValidationError) {
+      if (error instanceof MatrixValidationError) {
         return this.setInvalidAgentRuntimeStatus(error.issues);
       }
 
       return this.setInvalidAgentRuntimeStatus([
         {
-          code: 'runtime-binding-error',
-          message: error instanceof Error ? error.message : 'Unknown AgentIR runtime binding failure.',
+          code: 'invalid-io-binding',
+          message: error instanceof Error ? error.message : 'Unknown matrix document runtime binding failure.',
         },
       ]);
     }
@@ -238,7 +246,7 @@ export class SimulationSession {
 
   public getRuntimeProgramSnapshot(): SimulationSessionRuntimeProgramSnapshot {
     return {
-      appliedAgentIR: this.appliedAgentIR,
+      appliedAgentDocument: this.appliedAgentDocument,
       appliedSummary: this.agentRuntimeStatus.appliedSummary,
     };
   }
@@ -268,53 +276,56 @@ export class SimulationSession {
       return;
     }
 
-    const nextAppliedAgent = this.reconcileAgentIRToWorld(this.currentAgentIR, mainAgent.visionCells.length);
-    const compiledProgram = this.applyCompiledAgentIR(this.currentAgentIR, nextAppliedAgent, mainAgent);
+    const nextAppliedAgent = this.reconcileAgentDocumentToWorld(
+      this.currentAgentDocument,
+      mainAgent.visionCells.length
+    );
+    const compiledProgram = this.applyCompiledAgentDocument(this.currentAgentDocument, nextAppliedAgent, mainAgent);
     this.setAppliedAgentRuntimeStatusFromProgram(compiledProgram);
   }
 
-  private applyCompiledAgentIR(
-    canonicalAgent: AgentIR,
-    appliedAgent: AgentIR,
+  private applyCompiledAgentDocument(
+    canonicalAgent: MatrixAgentDocument,
+    appliedAgent: MatrixAgentDocument,
     mainAgent: Agent | null
-  ): ReturnType<typeof compileAgentIR> {
-    const compiledProgram = compileAgentIR(appliedAgent, this.worldRegistry);
+  ): MatrixProgram {
+    const compiledProgram = compileMatrixDocument(appliedAgent, this.worldRegistry);
 
     if (mainAgent) {
       this.agentController.installAgentProgram(mainAgent.id, compiledProgram);
     }
 
-    this.currentAgentIR = canonicalAgent;
-    this.appliedAgentIR = appliedAgent;
+    this.currentAgentDocument = canonicalAgent;
+    this.appliedAgentDocument = appliedAgent;
     return compiledProgram;
   }
 
-  private createAppliedAgentRuntimeStatus(agent: AgentIR): AgentRuntimeStatus {
-    const compiledProgram = compileAgentIR(agent, this.worldRegistry);
+  private createAppliedAgentRuntimeStatus(agent: MatrixAgentDocument): AgentRuntimeStatus {
+    const compiledProgram = compileMatrixDocument(agent, this.worldRegistry);
     return {
       state: 'applied',
-      appliedSummary: summarizeCompiledAgentProgram(compiledProgram),
+      appliedSummary: summarizeCompiledMatrixProgram(compiledProgram),
       issues: [],
       message: null,
     };
   }
 
-  private createAppliedAgentRuntimeStatusFromProgram(compiledProgram: ReturnType<typeof compileAgentIR>): AgentRuntimeStatus {
+  private createAppliedAgentRuntimeStatusFromProgram(compiledProgram: MatrixProgram): AgentRuntimeStatus {
     return {
       state: 'applied',
-      appliedSummary: summarizeCompiledAgentProgram(compiledProgram),
+      appliedSummary: summarizeCompiledMatrixProgram(compiledProgram),
       issues: [],
       message: null,
     };
   }
 
-  private setAppliedAgentRuntimeStatusFromProgram(compiledProgram: ReturnType<typeof compileAgentIR>): AgentRuntimeStatus {
+  private setAppliedAgentRuntimeStatusFromProgram(compiledProgram: MatrixProgram): AgentRuntimeStatus {
     this.agentRuntimeStatus = this.createAppliedAgentRuntimeStatusFromProgram(compiledProgram);
     this.lastAppliedSummary = this.agentRuntimeStatus.appliedSummary;
     return this.agentRuntimeStatus;
   }
 
-  private setInvalidAgentRuntimeStatus(issues: AgentValidationIssue[]): AgentRuntimeStatus {
+  private setInvalidAgentRuntimeStatus(issues: MatrixValidationIssue[]): AgentRuntimeStatus {
     this.agentRuntimeStatus = {
       state: 'invalid',
       appliedSummary: this.lastAppliedSummary,

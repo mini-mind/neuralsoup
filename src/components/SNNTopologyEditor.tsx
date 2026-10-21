@@ -1,11 +1,12 @@
-import React, { useEffect } from 'react';
-import type { AgentIR, AgentIRSummary, WorldRegistry } from '../domain/brain';
+import React, { useEffect, useMemo } from 'react';
+import type { MatrixAgentDocument, MatrixAgentSummary, WorldRegistry } from '../domain/brain';
 import type { AgentDraftStatus, AgentRuntimeActivitySnapshot, AgentRuntimeStatus } from '../types/agentRuntime';
 import GraphDetailModal from './editor/graph/GraphDetailModal';
 import GraphTopologyCanvas from './editor/graph/GraphTopologyCanvas';
 import GraphTopologyDiagnostics from './editor/graph/GraphTopologyDiagnostics';
 import { useGraphCanvasAssembly } from './editor/graph/useGraphCanvasAssembly';
 import { useGraphTopologyDiagnosticsModel } from './editor/graph/useGraphTopologyDiagnosticsModel';
+import type { GraphLinkUpdatePayload } from './editor/graph/graphNodeUpdate';
 import type { GraphPathItem } from './editor/types';
 import { useSNNTopologyState, type GraphDocumentChangeOptions } from './hooks/useSNNTopologyState';
 import './SNNTopologyEditor.css';
@@ -13,12 +14,15 @@ import './SNNTopologyEditor.css';
 interface SNNTopologyEditorProps {
   width: number;
   height: number;
-  agent: AgentIR;
+  document: MatrixAgentDocument;
   graphSessionToken: string;
   visionCells?: number;
-  installedSummary: AgentIRSummary;
+  installedSummary?: MatrixAgentSummary;
   worldRegistry: WorldRegistry;
-  onAgentChange?: (updater: (current: AgentIR) => AgentIR, options?: GraphDocumentChangeOptions) => void;
+  onDocumentChange?: (
+    updater: (current: MatrixAgentDocument) => MatrixAgentDocument,
+    options?: GraphDocumentChangeOptions
+  ) => void;
   onMirroredGraphPathSync?: (graphPath: GraphPathItem[], sourceSessionToken: string) => void;
   onBridgePathNavigatorRegister?: (navigate: (pathId: string) => void, sourceSessionToken: string) => void;
   runtimeStatus: AgentRuntimeStatus;
@@ -30,12 +34,12 @@ interface SNNTopologyEditorProps {
 const SNNTopologyEditor: React.FC<SNNTopologyEditorProps> = ({
   width,
   height,
-  agent,
+  document,
   graphSessionToken,
   visionCells = 36,
   installedSummary,
   worldRegistry,
-  onAgentChange,
+  onDocumentChange,
   onMirroredGraphPathSync,
   onBridgePathNavigatorRegister,
   runtimeStatus,
@@ -44,12 +48,11 @@ const SNNTopologyEditor: React.FC<SNNTopologyEditorProps> = ({
   isActive = true,
 }) => {
   const state = useSNNTopologyState({
-    agent,
+    document,
     worldRegistry,
-    projectedVisionCellCount: visionCells,
     graphSessionToken,
     runtimeActiveNodeIds: runtimeActivity.activeNodeIds,
-    onAgentChange,
+    onDocumentChange,
   });
   const {
     breadcrumbs,
@@ -66,7 +69,6 @@ const SNNTopologyEditor: React.FC<SNNTopologyEditorProps> = ({
     activeViewNodeIds,
     activeNode,
     activeLink,
-    activeNeuronParameters,
     navigateToBreadcrumb,
     selectNodes,
     selectNode,
@@ -104,28 +106,15 @@ const SNNTopologyEditor: React.FC<SNNTopologyEditorProps> = ({
     updateAggregateLinks,
   } = state;
 
-  const handleLinkDetailUpdate = (
-    linkId: string,
-    payload:
-      | number
-      | {
-          weight: number;
-          delayMs?: number;
-          synapseModelId?: string;
-          parameterOverrides?: {
-            weight?: number;
-            delayMs?: number;
-          };
-        }
-  ) => {
+  const handleLinkDetailUpdate = (linkId: string, payload: number | GraphLinkUpdatePayload) => {
     if (typeof payload === 'number') {
       updateLinkWeight(linkId, payload);
       return;
     }
 
-    const activeLink = links.find((link) => link.id === linkId) ?? null;
-    if (activeLink?.aggregate) {
-      updateAggregateLinks(activeLink.leafLinkIds, payload);
+    const targetLink = links.find((link) => link.id === linkId) ?? null;
+    if (targetLink?.aggregate) {
+      updateAggregateLinks(targetLink.leafLinkIds, payload);
       return;
     }
 
@@ -153,6 +142,41 @@ const SNNTopologyEditor: React.FC<SNNTopologyEditorProps> = ({
     canMoveSelectionIntoGroup,
     canMoveSelectionOutToParent,
   } as const;
+
+  // callbacks 身份必须稳定：session 控制器的 cancelSession 依赖它，
+  // 否则 isActive=false 的 effect 会在每次渲染后重新触发并反复清空草稿位置。
+  const canvasCallbacks = useMemo(
+    () => ({
+      onSelectionBoxStart: beginSelectionRect,
+      onSelectionBoxUpdate: updateSelectionRect,
+      onSelectionBoxCancel: cancelSelectionRect,
+      onSelectionClear: clearSelection,
+      onConnectNodes: connectSourceNodesToTarget,
+      onCreateNodeAndConnectAt: createNeuronAndConnectAt,
+      onDraftNodePositionsUpdate: updateNodePositionsInDraft,
+      onDraftNodePositionsDiscard: discardNodeDraftPositions,
+      onNodePositionsPersist: persistNodePositions,
+      onNodeSelect: selectNode,
+      onNodesSelect: selectNodes,
+      onDetailClose: closeDetailModal,
+      onSelectionRemove: removeSelected,
+    }),
+    [
+      beginSelectionRect,
+      updateSelectionRect,
+      cancelSelectionRect,
+      clearSelection,
+      connectSourceNodesToTarget,
+      createNeuronAndConnectAt,
+      updateNodePositionsInDraft,
+      discardNodeDraftPositions,
+      persistNodePositions,
+      selectNode,
+      selectNodes,
+      closeDetailModal,
+      removeSelected,
+    ]
+  );
 
   const {
     surfaceRef,
@@ -183,28 +207,14 @@ const SNNTopologyEditor: React.FC<SNNTopologyEditorProps> = ({
     setCanvasSession: setCanvasSessionState,
     syncCanvasViewportForScope,
     canvasScale,
-    callbacks: {
-      onSelectionBoxStart: beginSelectionRect,
-      onSelectionBoxUpdate: updateSelectionRect,
-      onSelectionBoxCancel: cancelSelectionRect,
-      onSelectionClear: clearSelection,
-      onConnectNodes: connectSourceNodesToTarget,
-      onCreateNodeAndConnectAt: createNeuronAndConnectAt,
-      onDraftNodePositionsUpdate: updateNodePositionsInDraft,
-      onDraftNodePositionsDiscard: discardNodeDraftPositions,
-      onNodePositionsPersist: persistNodePositions,
-      onNodeSelect: selectNode,
-      onNodesSelect: selectNodes,
-      onDetailClose: closeDetailModal,
-      onSelectionRemove: removeSelected,
-    },
+    callbacks: canvasCallbacks,
     hasOpenDetailModal: showDetailModal !== null,
   });
 
   const diagnostics = useGraphTopologyDiagnosticsModel({
-    agent,
+    document,
     visionCells,
-    installedSummary,
+    installedSummary: installedSummary ?? draftStatus.summary,
     runtimeStatus,
     draftStatus,
     runtimeActivity,
@@ -296,7 +306,6 @@ const SNNTopologyEditor: React.FC<SNNTopologyEditorProps> = ({
         detailModal={showDetailModal}
         activeNode={activeNode}
         activeLink={activeLink}
-        activeNeuronParameters={activeNeuronParameters}
         onClose={closeDetailModal}
         onUpdateNode={updateNodeLabelAndParams}
         onUpdateLink={handleLinkDetailUpdate}

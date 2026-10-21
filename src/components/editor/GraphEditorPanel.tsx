@@ -1,29 +1,31 @@
 import React, { useEffect, useRef, useState } from 'react';
 import SNNTopologyEditor from '../SNNTopologyEditor';
-import type { AgentIR, WorldRegistry } from '../../domain/brain';
-import type { AgentIRSummary } from '../../domain/brain/agent-ir';
+import type { MatrixAgentDocument, MatrixAgentSummary, WorldRegistry } from '../../domain/brain';
 import type { AgentDraftStatus, AgentRuntimeActivitySnapshot, AgentRuntimeStatus } from '../../types/agentRuntime';
 import type { GraphPathItem } from './types';
 import type { GraphDocumentChangeOptions } from '../hooks/useSNNTopologyState';
 
 interface GraphEditorPanelProps {
   isActive: boolean;
-  agent: AgentIR;
+  document: MatrixAgentDocument;
   graphSessionToken: string;
   visionCells: number;
-  installedSummary: AgentIRSummary;
+  installedSummary: MatrixAgentSummary;
   worldRegistry: WorldRegistry;
   runtimeStatus: AgentRuntimeStatus;
   draftStatus: AgentDraftStatus;
   runtimeActivity: AgentRuntimeActivitySnapshot;
-  onAgentChange: (updater: (current: AgentIR) => AgentIR, options?: GraphDocumentChangeOptions) => void;
+  onDocumentChange: (
+    updater: (current: MatrixAgentDocument) => MatrixAgentDocument,
+    options?: GraphDocumentChangeOptions
+  ) => void;
   onMirroredGraphPathSync: (graphPath: GraphPathItem[], sourceSessionToken: string) => void;
   onBridgePathNavigatorRegister: (navigate: (pathId: string) => void, sourceSessionToken: string) => void;
 }
 
 const GraphEditorPanel: React.FC<GraphEditorPanelProps> = ({
   isActive,
-  agent,
+  document,
   graphSessionToken,
   visionCells,
   installedSummary,
@@ -31,7 +33,7 @@ const GraphEditorPanel: React.FC<GraphEditorPanelProps> = ({
   runtimeStatus,
   draftStatus,
   runtimeActivity,
-  onAgentChange,
+  onDocumentChange,
   onMirroredGraphPathSync,
   onBridgePathNavigatorRegister
 }) => {
@@ -80,12 +82,12 @@ const GraphEditorPanel: React.FC<GraphEditorPanelProps> = ({
         <SNNTopologyEditor
           width={Math.max(viewport.width, 1)}
           height={Math.max(viewport.height, 1)}
-          agent={agent}
+          document={document}
           graphSessionToken={graphSessionToken}
           visionCells={visionCells}
           installedSummary={installedSummary}
           worldRegistry={worldRegistry}
-          onAgentChange={onAgentChange}
+          onDocumentChange={onDocumentChange}
           onMirroredGraphPathSync={onMirroredGraphPathSync}
           onBridgePathNavigatorRegister={onBridgePathNavigatorRegister}
           runtimeStatus={runtimeStatus}

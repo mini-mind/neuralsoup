@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { panNodeIntoView } from './canvas';
 import { BRAIN_LIBRARY_STORAGE_KEY, selectors } from './selectors';
 
 type StoredBrain = {
@@ -60,6 +61,38 @@ export const openSettingsKeyboardInputs = async (page: Page) => {
   await page.locator(selectors.editorTabSettings).click();
   await page.locator(selectors.settingsNavKeyboardInputs).click();
   await expect(page.locator(selectors.keyboardInputPanel)).toBeVisible();
+};
+
+/**
+ * 把视觉细胞数临时调小以压缩画布场景，并把场景平移回可视区：
+ * 默认 36 细胞的场景高约 2300px，画布 session 会把初始视口对准场景中段，
+ * 收缩后若不平移，神经元会留在视口外，点击/拖拽会一直重试。
+ */
+export const shrinkVisionCells = async (page: Page, cells: number = 2) => {
+  await openSettingsAgentParameters(page);
+  await page.locator(selectors.visionCellsInput).fill(String(cells));
+  await page.locator(selectors.paramsApply).click();
+  await expect(page.locator(selectors.visionCellsValue)).toHaveText(String(cells));
+  await page.locator(selectors.editorTabGraph).click();
+  await expect(page.locator(selectors.topologyBreadcrumbRoot)).toBeVisible();
+  await expect(page.locator(selectors.nodeNeuronOne)).toBeVisible();
+
+  await panNodeIntoView(page, selectors.nodeNeuronOne);
+  await expect
+    .poll(async () => {
+      const canvasBox = await page.locator(selectors.topologyCanvas).boundingBox();
+      const settled = await page.locator(selectors.nodeNeuronOne).boundingBox();
+      if (!canvasBox || !settled) {
+        return 'missing';
+      }
+      const inside =
+        settled.x > canvasBox.x &&
+        settled.y > canvasBox.y &&
+        settled.x + settled.width < canvasBox.x + canvasBox.width &&
+        settled.y + settled.height < canvasBox.y + canvasBox.height;
+      return inside ? 'in-view' : 'out-of-view';
+    })
+    .toBe('in-view');
 };
 
 export const setVisionCells = async (page: Page, value: number | string) => {
@@ -138,8 +171,8 @@ export const importAgentDocument = async (page: Page, agent: unknown, name = 'im
     mimeType: 'application/json',
     buffer: Buffer.from(
       JSON.stringify({
-        version: 2,
-        kind: 'neuralsoup-agent',
+        version: 3,
+        kind: 'neuralsoup-matrix-agent',
         agent,
       })
     ),

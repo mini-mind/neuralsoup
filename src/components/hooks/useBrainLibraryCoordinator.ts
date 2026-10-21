@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AgentIR, WorldRegistry } from '../../domain/brain';
+import type { MatrixAgentDocument, WorldRegistry } from '../../domain/brain';
 import type { HostRuntimeProfile } from '../../host';
 import {
   type BrainLibraryRecord,
@@ -25,13 +25,13 @@ interface UseBrainLibraryCoordinatorOptions {
   hostProfile: HostRuntimeProfile;
   visionCells: number;
   currentAgentId: string;
-  currentDraftAgentRef: React.MutableRefObject<AgentIR>;
+  currentDraftAgentRef: React.MutableRefObject<MatrixAgentDocument>;
   hasUnsavedDraftChanges: boolean;
-  syncAgentParametersFromBrain: (agent: AgentIR) => void;
+  syncAgentParametersFromBrain: (document: MatrixAgentDocument) => void;
   onActivateBrain: (brain: BrainLibraryRecord) => void;
   onAdoptCreatedBrain: (brain: BrainLibraryRecord) => void;
-  onRenameActiveBrainMetadata: (brainId: string, agent: AgentIR) => void;
-  onDeleteActiveBrainFallback: (fallbackAgent: AgentIR) => void;
+  onRenameActiveBrainMetadata: (brainId: string, document: MatrixAgentDocument) => void;
+  onDeleteActiveBrainFallback: (fallbackDocument: MatrixAgentDocument) => void;
 }
 
 export const useBrainLibraryCoordinator = ({
@@ -209,9 +209,9 @@ export const useBrainLibraryCoordinator = ({
         return;
       }
 
-      const fallbackAgent = hostProfile.createSeedAgentIR(visionCells, '当前 Agent');
+      const fallbackDocument = hostProfile.createSeedAgentDocument(visionCells, '当前 Agent');
       setActiveBrainId(null);
-      onDeleteActiveBrainFallback(fallbackAgent);
+      onDeleteActiveBrainFallback(fallbackDocument);
     },
     [activeBrainId, hostProfile, onDeleteActiveBrainFallback, visionCells]
   );
@@ -221,7 +221,7 @@ export const useBrainLibraryCoordinator = ({
   }, []);
 
   const persistActiveBrainAgent = useCallback(
-    (agent: AgentIR, updatedAt: string) => {
+    (document: MatrixAgentDocument, updatedAt: string) => {
       if (!activeBrainId) {
         return;
       }
@@ -230,7 +230,7 @@ export const useBrainLibraryCoordinator = ({
         upsertBrainLibraryItemAgent(
           currentLibrary,
           activeBrainId,
-          agent,
+          document,
           worldRegistry,
           updatedAt
         )

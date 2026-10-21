@@ -13,10 +13,10 @@ import {
   type WorldControlCommandApplier,
 } from '../domain/world';
 import {
-  createAgentProgramRuntimeState,
-  stepAgentProgram,
-  type AgentProgram,
-  type AgentProgramRuntimeState,
+  createMatrixProgramRuntimeState,
+  stepMatrixProgram,
+  type MatrixProgram,
+  type MatrixProgramRuntimeState,
 } from '../domain/brain';
 
 export interface KeyboardInputState {
@@ -31,8 +31,8 @@ export interface AgentUpdateContext {
 }
 
 export class AgentController {
-  private agentPrograms: Map<number, AgentProgram> = new Map();
-  private agentRuntimeStates: Map<number, AgentProgramRuntimeState> = new Map();
+  private agentPrograms: Map<number, MatrixProgram> = new Map();
+  private agentRuntimeStates: Map<number, MatrixProgramRuntimeState> = new Map();
   private readonly actionOutputAdapter: WorldActionOutputAdapter;
   private readonly inputSignalProvider: WorldInputSignalProvider;
   private readonly controlCommandApplier: WorldControlCommandApplier;
@@ -50,15 +50,15 @@ export class AgentController {
     this.keyboardBindings = keyboardBindings;
   }
 
-  public installAgentProgram(agentId: number, program: AgentProgram): void {
+  public installAgentProgram(agentId: number, program: MatrixProgram): void {
     this.agentPrograms.set(agentId, program);
-    this.agentRuntimeStates.set(agentId, createAgentProgramRuntimeState(program));
+    this.agentRuntimeStates.set(agentId, createMatrixProgramRuntimeState(program));
   }
 
   public getActiveLeafNodeIds(agentId: number): string[] {
     const agentRuntimeState = this.agentRuntimeStates.get(agentId);
     if (agentRuntimeState) {
-      return [...agentRuntimeState.activeLeafNodeIds];
+      return [...agentRuntimeState.activeNodeIds];
     }
     return [];
   }
@@ -117,7 +117,7 @@ export class AgentController {
     }
 
     const sensoryInputs = this.inputSignalProvider.resolve(agent);
-    const result = stepAgentProgram(
+    const result = stepMatrixProgram(
       agentProgram,
       sensoryInputs,
       agentRuntimeState,

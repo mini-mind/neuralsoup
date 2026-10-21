@@ -1,21 +1,19 @@
 import type {
-  AgentConnection,
-  AgentConnectionEndpoint,
-  AgentIR,
-  AgentIRSummary,
-  BodyInputEndpointIR,
-  BodyOutputEndpointIR,
-  BrainContainerNode,
-  BrainNeuronNode,
-  BrainStructuralPreflight,
-  SynapseModelIR,
+  MatrixAgentDocument,
+  MatrixGroup,
+  MatrixGroupChildRef,
+  MatrixInputSpec,
+  MatrixNeuronSpec,
+  MatrixNode,
+  MatrixOutputSpec,
+  MatrixValidationIssue,
   WorldRegistry,
 } from '../../../domain/brain';
 import {
-  collectAgentSignalNodeIds,
-  preflightBrainStructure,
-  resolveAgentBodyEndpointIds,
-  resolveCompiledAgentBodyEndpointIds,
+  collectMatrixDocumentIssues,
+  isInputNode,
+  isNeuronNode,
+  isOutputNode,
 } from '../../../domain/brain';
 import type { Position } from '../../../domain/brain/shared';
 import { getGraphLinkCapabilities } from './graphLinkPolicy';
@@ -36,34 +34,41 @@ import {
   AGENT_GRAPH_ROOT_CONTAINER_TEST_ID,
 } from './agentGraphViewConstants';
 
+/** 矩阵非零格对应的叶子连接引用：编辑命令靠它把 linkId 还原成矩阵坐标。 */
+export interface MatrixLeafLinkRef {
+  id: string;
+  kind: 'chem' | 'gap';
+  /** chem：突触前节点；gap：矩阵序号较小的端点。 */
+  sourceNodeId: string;
+  /** chem：突触后节点；gap：矩阵序号较大的端点。 */
+  targetNodeId: string;
+  weight: number;
+}
+
 export interface AgentGraphViewNodeRecord {
   id: string;
   refNodeId: string;
   kind: 'neuron-group' | 'neuron' | 'signal';
   label: string;
-  endpoint?: AgentConnectionEndpoint &
-    Partial<BodyInputEndpointIR> &
-    Partial<BodyOutputEndpointIR> & {
-      endpointId?: string;
-    };
-  neuron?: BrainNeuronNode;
-  container?: BrainContainerNode;
+  neuron?: MatrixNeuronSpec;
+  container?: MatrixGroup;
+  signal?: MatrixInputSpec | MatrixOutputSpec;
 }
 
 export interface AgentGraphViewIndexes extends GraphTopologyIndexes<AgentGraphViewNodeRecord> {
-  structuralPreflight: BrainStructuralPreflight;
-  containerById: Map<string, BrainContainerNode>;
-  childRefsByContainerId: Map<string, Array<{ scope: 'brain' | 'signal' | 'container'; nodeId: string }>>;
-  parentContainerIdByNodeId: Map<string, string>;
-  linkById: Map<string, AgentConnection>;
-  endpointByViewNodeId: Map<string, NonNullable<AgentGraphViewNodeRecord['endpoint']>>;
-  bodyInputNodeIds: string[];
-  bodyOutputNodeIds: string[];
+  structuralIssues: MatrixValidationIssue[];
+  groupById: Map<string, MatrixGroup>;
+  childRefsByGroupId: Map<string, MatrixGroupChildRef[]>;
+  parentGroupIdByNodeId: Map<string, string>;
+  leafLinkById: Map<string, MatrixLeafLinkRef>;
+  inputNodeIds: string[];
+  outputNodeIds: string[];
   rootNodeIds: string[];
+  rootGroup: MatrixGroup | null;
 }
 
 export interface AgentGraphViewModel
-  extends GraphViewModel<AgentGraphViewNodeRecord, BrainContainerNode | { id: 'root'; children: AgentGraphViewNodeRecord[] }> {
+  extends GraphViewModel<AgentGraphViewNodeRecord, MatrixGroup | { id: 'root'; children: AgentGraphViewNodeRecord[] }> {
   indexes: AgentGraphViewIndexes;
 }
 
@@ -71,110 +76,66 @@ const ROOT_FALLBACK_LAYOUT: Record<string, Position> = {
   [AGENT_GRAPH_ROOT_CONTAINER_TEST_ID]: { x: 300, y: 200 },
 };
 
-type RootContainerView = { id: 'root'; children: AgentGraphViewNodeRecord[] };
+type RootGroupView = { id: 'root'; children: AgentGraphViewNodeRecord[] };
 type AggregateLinkView = {
   fromNodeId: string;
   toNodeId: string;
   leafLinkIds: string[];
   count: number;
   totalWeight: number;
-  resolvedWeightCount: number;
-  unresolvedWeightCount: number;
-  synapseModelIds: string[];
+  kinds: Array<'chem' | 'gap'>;
 };
-type GraphViewSynapseInfo = NonNullable<GraphViewLink['synapse']>;
-type GraphViewSynapseSummary = NonNullable<GraphViewLink['synapseSummary']>;
-
-const FALLBACK_WEIGHT_VALUE = 0;
-const FALLBACK_WEIGHT_DISPLAY = 'unresolved-weight';
-const FALLBACK_DELAY_DISPLAY = 'unresolved-delay';
 
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const formatWeightDisplay = (weight: number | null): string =>
-  weight == null ? FALLBACK_WEIGHT_DISPLAY : Number.isInteger(weight) ? `${weight}` : weight.toFixed(2);
+  weight == null ? 'unresolved-weight' : Number.isInteger(weight) ? `${weight}` : weight.toFixed(2);
 
-const toNumericRecord = (value: unknown): Record<string, number> => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return {};
-  }
+export const createChemLeafLinkId = (sourceNodeId: string, targetNodeId: string): string =>
+  `chem:${sourceNodeId}->${targetNodeId}`;
 
-  const record = value as Record<string, unknown>;
-  const numericRecord: Record<string, number> = {};
-  for (const [key, candidate] of Object.entries(record)) {
-    if (isFiniteNumber(candidate)) {
-      numericRecord[key] = candidate;
+export const createGapLeafLinkId = (leftNodeId: string, rightNodeId: string): string =>
+  `gap:${leftNodeId}|${rightNodeId}`;
+
+/** 扫描两张矩阵的非零格（chem 含 i≠j 全部有向格，gap 取上三角对称对）得到叶子连接。 */
+const collectLeafMatrixLinks = (document: MatrixAgentDocument): MatrixLeafLinkRef[] => {
+  const size = document.nodes.length;
+  const leafLinks: MatrixLeafLinkRef[] = [];
+  const finite = (value: number | undefined): value is number => isFiniteNumber(value) && value !== 0;
+
+  for (let i = 0; i < size; i += 1) {
+    for (let j = 0; j < size; j += 1) {
+      if (i === j) {
+        continue;
+      }
+      const weight = document.chem[i]?.[j];
+      if (finite(weight)) {
+        leafLinks.push({
+          id: createChemLeafLinkId(document.nodes[i].id, document.nodes[j].id),
+          kind: 'chem',
+          sourceNodeId: document.nodes[i].id,
+          targetNodeId: document.nodes[j].id,
+          weight,
+        });
+      }
     }
   }
-  return numericRecord;
-};
 
-const createSynapseModelIndex = (agent: AgentIR): Map<string, SynapseModelIR> =>
-  new Map((agent.brain.synapseModels ?? []).map((model) => [model.id, model]));
-
-const resolveConnectionSynapseInfo = (
-  connection: AgentConnection,
-  synapseModelsById: Map<string, SynapseModelIR>
-): GraphViewSynapseInfo => {
-  const synapseModelId = connection.synapseModelId?.trim() ?? '';
-  const parameterOverrides = toNumericRecord(connection.parameterOverrides);
-
-  if (synapseModelId.length === 0) {
-    return {
-      resolutionStatus: 'missing-synapse-model-id',
-      synapseModelId: null,
-      synapseModelLabel: null,
-      synapseKind: null,
-      defaults: {},
-      parameterOverrides,
-      effectiveParameters: { ...parameterOverrides },
-      effectiveWeight: null,
-      effectiveDelayMs: null,
-      effectiveDelayMsDisplay: FALLBACK_DELAY_DISPLAY,
-    };
+  for (let i = 0; i < size; i += 1) {
+    for (let j = i + 1; j < size; j += 1) {
+      const weight = document.gap[i]?.[j];
+      if (finite(weight)) {
+        leafLinks.push({
+          id: createGapLeafLinkId(document.nodes[i].id, document.nodes[j].id),
+          kind: 'gap',
+          sourceNodeId: document.nodes[i].id,
+          targetNodeId: document.nodes[j].id,
+          weight,
+        });
+      }
+    }
   }
 
-  const synapseModel = synapseModelsById.get(synapseModelId);
-  if (!synapseModel) {
-    return {
-      resolutionStatus: 'missing-synapse-model',
-      synapseModelId,
-      synapseModelLabel: null,
-      synapseKind: null,
-      defaults: {},
-      parameterOverrides,
-      effectiveParameters: { ...parameterOverrides },
-      effectiveWeight: null,
-      effectiveDelayMs: null,
-      effectiveDelayMsDisplay: FALLBACK_DELAY_DISPLAY,
-    };
-  }
-
-  const defaults = toNumericRecord(synapseModel.defaults);
-  const effectiveParameters: Record<string, number> = {
-    ...defaults,
-    ...parameterOverrides,
-  };
-  const effectiveWeight = isFiniteNumber(effectiveParameters.weight) ? effectiveParameters.weight : null;
-  const effectiveDelayMs = isFiniteNumber(effectiveParameters.delayMs) ? effectiveParameters.delayMs : null;
-  const resolutionStatus: GraphViewSynapseInfo['resolutionStatus'] =
-    effectiveWeight == null
-      ? 'missing-effective-weight'
-      : effectiveDelayMs == null
-        ? 'missing-effective-delay'
-        : 'resolved';
-
-  return {
-    resolutionStatus,
-    synapseModelId: synapseModel.id,
-    synapseModelLabel: synapseModel.label ?? null,
-    synapseKind: synapseModel.kind,
-    defaults,
-    parameterOverrides,
-    effectiveParameters,
-    effectiveWeight,
-    effectiveDelayMs,
-    effectiveDelayMsDisplay: effectiveDelayMs == null ? FALLBACK_DELAY_DISPLAY : `${effectiveDelayMs}`,
-  };
+  return leafLinks;
 };
 
 const toViewPosition = (position: Position, scope: 'root' | 'child'): Position =>
@@ -197,22 +158,19 @@ const isLeafNode = (node: AgentGraphViewNodeRecord) => node.kind === 'neuron' ||
 const isContainerNode = (node: AgentGraphViewNodeRecord) => node.kind === 'neuron-group';
 const isExpandedChildViewNode = (node: GraphViewNode) => node.expansionParentId != null;
 
-const isSignalContainerChildRef = (childRef: { scope: 'brain' | 'signal' | 'container'; nodeId: string }) =>
-  childRef.scope === 'signal';
-
-const getContainerChildRecords = (
+const getGroupChildRecords = (
   node: AgentGraphViewNodeRecord,
   indexes: AgentGraphViewIndexes
 ): AgentGraphViewNodeRecord[] => {
-  const containerId = node.container?.id ?? node.refNodeId;
-  return (indexes.childRefsByContainerId.get(containerId) ?? [])
+  const groupId = node.container?.id ?? node.refNodeId;
+  return (indexes.childRefsByGroupId.get(groupId) ?? [])
     .map((childRef) => indexes.nodeById.get(childRef.nodeId))
     .filter((child): child is AgentGraphViewNodeRecord => child != null);
 };
 
 const getUnownedSignalRecords = (indexes: AgentGraphViewIndexes): AgentGraphViewNodeRecord[] =>
-  [...indexes.bodyInputNodeIds, ...indexes.bodyOutputNodeIds]
-    .filter((nodeId) => !indexes.parentContainerIdByNodeId.has(nodeId))
+  [...indexes.inputNodeIds, ...indexes.outputNodeIds]
+    .filter((nodeId) => !indexes.parentGroupIdByNodeId.has(nodeId))
     .map((nodeId) => indexes.nodeById.get(nodeId))
     .filter((node): node is AgentGraphViewNodeRecord => node != null);
 
@@ -231,8 +189,8 @@ const mergeDistinctNodeRecords = (...groups: AgentGraphViewNodeRecord[][]): Agen
   return merged;
 };
 
-const isNodeExpanded = (agent: AgentIR, node: AgentGraphViewNodeRecord): boolean =>
-  isContainerNode(node) && agent.layout?.nodes[getLayoutNodeKey(node)]?.collapsed === false;
+const isNodeExpanded = (document: MatrixAgentDocument, node: AgentGraphViewNodeRecord): boolean =>
+  isContainerNode(node) && document.layout?.nodes[getLayoutNodeKey(node)]?.collapsed === false;
 
 const getLayoutNodeKey = (node: AgentGraphViewNodeRecord) => {
   if (node.kind === 'neuron-group' && node.container) {
@@ -243,8 +201,8 @@ const getLayoutNodeKey = (node: AgentGraphViewNodeRecord) => {
 };
 
 const getNodeDirection = (node: AgentGraphViewNodeRecord): GraphViewNode['direction'] => {
-  if (node.kind === 'signal' && node.endpoint) {
-    return node.endpoint.scope === 'bodyInput' ? 'input' : 'output';
+  if (node.kind === 'signal' && node.signal) {
+    return isInputNode(node.signal) ? 'input' : 'output';
   }
 
   return 'internal';
@@ -260,53 +218,20 @@ const createNodeDetail = (
   }
 
   if (node.kind === 'signal') {
-    const direction = node.endpoint?.scope === 'bodyInput' ? 'input' : 'output';
+    const direction = node.signal && isInputNode(node.signal) ? 'input' : 'output';
     return runtimeInstalledLeafCount > 0 ? `${direction} / installed` : `${direction} / canonical-only`;
   }
 
   return 'neuron';
 };
 
-const createSignalRecord = (
-  nodeId: string,
-  direction: 'input' | 'output',
-  inputEndpointByNodeId: Map<string, BodyInputEndpointIR>,
-  inputEndpointIdByNodeId: Map<string, string>,
-  outputEndpointByNodeId: Map<string, BodyOutputEndpointIR>,
-  outputEndpointIdByNodeId: Map<string, string>
-): AgentGraphViewNodeRecord => {
-  if (direction === 'input') {
-    const endpoint = inputEndpointByNodeId.get(nodeId);
-    const endpointId = inputEndpointIdByNodeId.get(nodeId);
-    return {
-      id: nodeId,
-      refNodeId: nodeId,
-      kind: 'signal',
-      label: nodeId,
-      endpoint: {
-        scope: 'bodyInput',
-        nodeId,
-        ...(endpoint ?? {}),
-        ...(endpointId ? { endpointId } : {}),
-      },
-    };
-  }
-
-  const endpoint = outputEndpointByNodeId.get(nodeId);
-  const endpointId = outputEndpointIdByNodeId.get(nodeId);
-  return {
-    id: nodeId,
-    refNodeId: nodeId,
-    kind: 'signal',
-    label: nodeId,
-    endpoint: {
-      scope: 'bodyOutput',
-      nodeId,
-      ...(endpoint ?? {}),
-      ...(endpointId ? { endpointId } : {}),
-    },
-  };
-};
+const createSignalRecord = (node: MatrixInputSpec | MatrixOutputSpec): AgentGraphViewNodeRecord => ({
+  id: node.id,
+  refNodeId: node.id,
+  kind: 'signal',
+  label: node.label ?? node.id,
+  signal: node,
+});
 
 const getDefaultStoredPosition = (node: AgentGraphViewNodeRecord, index: number, scope: 'root' | 'child'): Position => {
   if (scope === 'root' && ROOT_FALLBACK_LAYOUT[node.id]) {
@@ -350,7 +275,7 @@ const getDefaultExpandedChildPosition = (node: AgentGraphViewNodeRecord, index: 
 
 const getExpandedChildOffset = (
   groupChildren: AgentGraphViewNodeRecord[],
-  agent: AgentIR
+  document: MatrixAgentDocument
 ): Position => {
   if (groupChildren.length === 0) {
     return { x: 0, y: 0 };
@@ -359,7 +284,7 @@ const getExpandedChildOffset = (
   const minX = Math.min(
     ...groupChildren.map((child, index) => {
       const position =
-        agent.layout?.nodes[getLayoutNodeKey(child)]?.position ??
+        document.layout?.nodes[getLayoutNodeKey(child)]?.position ??
         getDefaultExpandedChildPosition(child, index);
       return position.x;
     })
@@ -367,7 +292,7 @@ const getExpandedChildOffset = (
   const minY = Math.min(
     ...groupChildren.map((child, index) => {
       const position =
-        agent.layout?.nodes[getLayoutNodeKey(child)]?.position ??
+        document.layout?.nodes[getLayoutNodeKey(child)]?.position ??
         getDefaultExpandedChildPosition(child, index);
       return position.y;
     })
@@ -381,17 +306,17 @@ const getExpandedChildOffset = (
 
 const getExpandedGroupSize = (
   groupChildren: AgentGraphViewNodeRecord[],
-  agent: AgentIR
+  document: MatrixAgentDocument
 ) => {
   if (groupChildren.length === 0) {
     return AGENT_GRAPH_EXPANDED_GROUP_MIN_SIZE;
   }
 
-  const offset = getExpandedChildOffset(groupChildren, agent);
+  const offset = getExpandedChildOffset(groupChildren, document);
   const maxRight = Math.max(
     ...groupChildren.map((child, index) => {
       const position =
-        agent.layout?.nodes[getLayoutNodeKey(child)]?.position ??
+        document.layout?.nodes[getLayoutNodeKey(child)]?.position ??
         getDefaultExpandedChildPosition(child, index);
       const size = getStoredNodeSize(child);
       return position.x + offset.x + size.width;
@@ -400,7 +325,7 @@ const getExpandedGroupSize = (
   const maxBottom = Math.max(
     ...groupChildren.map((child, index) => {
       const position =
-        agent.layout?.nodes[getLayoutNodeKey(child)]?.position ??
+        document.layout?.nodes[getLayoutNodeKey(child)]?.position ??
         getDefaultExpandedChildPosition(child, index);
       const size = getStoredNodeSize(child);
       return position.y + offset.y + size.height;
@@ -420,7 +345,7 @@ const getExpandedGroupSize = (
 };
 
 const getLayoutPosition = (
-  agent: AgentIR,
+  document: MatrixAgentDocument,
   node: AgentGraphViewNodeRecord,
   index: number,
   scope: 'root' | 'child',
@@ -432,108 +357,89 @@ const getLayoutPosition = (
   }
 
   return toViewPosition(
-    agent.layout?.nodes[getLayoutNodeKey(node)]?.position ?? getDefaultStoredPosition(node, index, scope),
+    document.layout?.nodes[getLayoutNodeKey(node)]?.position ?? getDefaultStoredPosition(node, index, scope),
     scope
   );
 };
 
 const buildIndexes = (
-  agent: AgentIR,
-  worldRegistry: WorldRegistry,
-  structuralPreflight: BrainStructuralPreflight,
-  projectedVisionCellCount?: number
+  document: MatrixAgentDocument,
+  structuralIssues: MatrixValidationIssue[]
 ): AgentGraphViewIndexes => {
   const pathById = new Map<string, string[]>();
   const nodeById = new Map<string, AgentGraphViewNodeRecord>();
-  const containerById = structuralPreflight.containerById;
-  const parentContainerIdByNodeId = new Map<string, string>();
-  const linkById = new Map(agent.connections.map((connection) => [connection.id, connection]));
-  const endpointByViewNodeId = new Map<string, NonNullable<AgentGraphViewNodeRecord['endpoint']>>();
-  const inputEndpointById = new Map(agent.body.inputEndpoints.map((endpoint) => [endpoint.id, endpoint]));
-  const outputEndpointById = new Map(agent.body.outputEndpoints.map((endpoint) => [endpoint.id, endpoint]));
-  const inputEndpointByNodeId = new Map<string, BodyInputEndpointIR>();
-  const inputEndpointIdByNodeId = new Map<string, string>();
-  const outputEndpointByNodeId = new Map<string, BodyOutputEndpointIR>();
-  const outputEndpointIdByNodeId = new Map<string, string>();
-
-  const { bodyInputNodeIds: bodyInputIds, bodyOutputNodeIds: bodyOutputIds } = resolveAgentBodyEndpointIds(
-    agent,
-    worldRegistry,
-    projectedVisionCellCount
+  const groupById = new Map(document.groups.map((group) => [group.id, group]));
+  const childRefsByGroupId = new Map<string, MatrixGroupChildRef[]>(
+    document.groups.map((group) => [group.id, group.children])
   );
+  const parentGroupIdByNodeId = new Map<string, string>();
+  const leafLinkById = new Map<string, MatrixLeafLinkRef>(
+    collectLeafMatrixLinks(document).map((leafLink) => [leafLink.id, leafLink])
+  );
+  const inputNodeIds: string[] = [];
+  const outputNodeIds: string[] = [];
 
-  for (const mapping of agent.body.mappings) {
-    if (mapping.kind === 'input') {
-      const endpoint = inputEndpointById.get(mapping.endpointId);
-      if (endpoint) {
-        inputEndpointByNodeId.set(mapping.nodeId, endpoint);
-        inputEndpointIdByNodeId.set(mapping.nodeId, mapping.endpointId);
-      }
-      continue;
-    }
-
-    const endpoint = outputEndpointById.get(mapping.endpointId);
-    if (endpoint) {
-      outputEndpointByNodeId.set(mapping.nodeId, endpoint);
-      outputEndpointIdByNodeId.set(mapping.nodeId, mapping.endpointId);
+  for (const node of document.nodes) {
+    if (isInputNode(node)) {
+      inputNodeIds.push(node.id);
+    } else if (isOutputNode(node)) {
+      outputNodeIds.push(node.id);
     }
   }
 
+  const rootGroup = groupById.get(document.rootGroupId) ?? null;
+  const nodeRecordById = new Map(document.nodes.map((node) => [node.id, node]));
+
+  const createRecordForNode = (node: MatrixNode): AgentGraphViewNodeRecord | null => {
+    if (isNeuronNode(node)) {
+      return {
+        id: node.id,
+        refNodeId: node.id,
+        kind: 'neuron',
+        label: node.label ?? node.id,
+        neuron: node,
+      };
+    }
+    if (isInputNode(node) || isOutputNode(node)) {
+      return createSignalRecord(node);
+    }
+    return null;
+  };
+
   const rootChildren: AgentGraphViewNodeRecord[] = [];
-  const rootContainer = structuralPreflight.rootContainer;
 
-  if (rootContainer) {
-    const rootContainerRecord: AgentGraphViewNodeRecord = {
-      id: rootContainer.id,
-      refNodeId: rootContainer.id,
+  if (rootGroup) {
+    const rootGroupRecord: AgentGraphViewNodeRecord = {
+      id: rootGroup.id,
+      refNodeId: rootGroup.id,
       kind: 'neuron-group',
-      label: rootContainer.label ?? rootContainer.id,
-      container: rootContainer,
+      label: rootGroup.label ?? rootGroup.id,
+      container: rootGroup,
     };
-    pathById.set(rootContainer.id, [rootContainer.id]);
-    nodeById.set(rootContainer.id, rootContainerRecord);
-    const rootContainerChildren = structuralPreflight.childRefsByContainerId.get(rootContainer.id) ?? [];
-    for (const childRef of rootContainerChildren) {
-      if (childRef.scope === 'brain') {
-        const neuron = structuralPreflight.neuronById.get(childRef.nodeId);
-        if (!neuron) {
-          continue;
+    pathById.set(rootGroup.id, [rootGroup.id]);
+    nodeById.set(rootGroup.id, rootGroupRecord);
+    const rootGroupChildren = childRefsByGroupId.get(rootGroup.id) ?? [];
+    for (const childRef of rootGroupChildren) {
+      if (childRef.scope === 'neuron' || childRef.scope === 'signal') {
+        const node = nodeRecordById.get(childRef.nodeId);
+        const record = node ? createRecordForNode(node) : null;
+        if (record) {
+          rootChildren.push(record);
         }
-        rootChildren.push({
-          id: neuron.id,
-          refNodeId: neuron.id,
-          kind: 'neuron',
-          label: neuron.label ?? neuron.id,
-          neuron,
-        });
         continue;
       }
 
-      if (isSignalContainerChildRef(childRef)) {
-        rootChildren.push(
-          createSignalRecord(
-            childRef.nodeId,
-            bodyInputIds.includes(childRef.nodeId) ? 'input' : 'output',
-            inputEndpointByNodeId,
-            inputEndpointIdByNodeId,
-            outputEndpointByNodeId,
-            outputEndpointIdByNodeId
-          )
-        );
-        continue;
-      }
-
-      const childContainer = containerById.get(childRef.nodeId);
-      if (!childContainer) {
+      const childGroup = groupById.get(childRef.nodeId);
+      if (!childGroup) {
         continue;
       }
 
       rootChildren.push({
-        id: childContainer.id,
-        refNodeId: childContainer.id,
+        id: childGroup.id,
+        refNodeId: childGroup.id,
         kind: 'neuron-group',
-        label: childContainer.label ?? childContainer.id,
-        container: childContainer,
+        label: childGroup.label ?? childGroup.id,
+        container: childGroup,
       });
     }
   }
@@ -544,148 +450,92 @@ const buildIndexes = (
       pathById.set(child.refNodeId, [child.id]);
     }
     nodeById.set(child.id, child);
-    if (child.endpoint) {
-      endpointByViewNodeId.set(child.id, child.endpoint);
-    }
   }
 
-  const visitContainer = (containerId: string, trail: string[]) => {
-    const container = containerById.get(containerId);
-    if (!container) {
+  const visitGroup = (groupId: string, trail: string[]) => {
+    const group = groupById.get(groupId);
+    if (!group) {
       return;
     }
 
-    for (const childRef of structuralPreflight.childRefsByContainerId.get(containerId) ?? []) {
-      if (childRef.scope === 'brain') {
-        const neuron = structuralPreflight.neuronById.get(childRef.nodeId);
-        if (!neuron) {
+    for (const childRef of childRefsByGroupId.get(groupId) ?? []) {
+      if (childRef.scope !== 'group') {
+        const node = nodeRecordById.get(childRef.nodeId);
+        const record = node ? createRecordForNode(node) : null;
+        if (!record) {
           continue;
         }
 
-        const record: AgentGraphViewNodeRecord = {
-          id: neuron.id,
-          refNodeId: neuron.id,
-          kind: 'neuron',
-          label: neuron.label ?? neuron.id,
-          neuron,
-        };
-        const nextTrail = [...trail, neuron.id];
-        if (!pathById.has(neuron.id)) {
-          pathById.set(neuron.id, nextTrail);
+        const nextTrail = [...trail, record.id];
+        if (!pathById.has(record.id)) {
+          pathById.set(record.id, nextTrail);
         }
-        if (!nodeById.has(neuron.id)) {
-          nodeById.set(neuron.id, record);
+        if (!nodeById.has(record.id)) {
+          nodeById.set(record.id, record);
         }
-        parentContainerIdByNodeId.set(neuron.id, containerId);
+        parentGroupIdByNodeId.set(record.id, groupId);
         continue;
       }
 
-      if (isSignalContainerChildRef(childRef)) {
-        const record = createSignalRecord(
-          childRef.nodeId,
-          bodyInputIds.includes(childRef.nodeId) ? 'input' : 'output',
-          inputEndpointByNodeId,
-          inputEndpointIdByNodeId,
-          outputEndpointByNodeId,
-          outputEndpointIdByNodeId
-        );
-        const nextTrail = [...trail, childRef.nodeId];
-        if (!pathById.has(childRef.nodeId)) {
-          pathById.set(childRef.nodeId, nextTrail);
-        }
-        if (!nodeById.has(childRef.nodeId)) {
-          nodeById.set(childRef.nodeId, record);
-        }
-        if (record.endpoint) {
-          endpointByViewNodeId.set(childRef.nodeId, record.endpoint);
-        }
-        parentContainerIdByNodeId.set(childRef.nodeId, containerId);
-        continue;
-      }
-
-      const childContainer = containerById.get(childRef.nodeId);
-      if (!childContainer) {
+      const childGroup = groupById.get(childRef.nodeId);
+      if (!childGroup) {
         continue;
       }
 
       const record: AgentGraphViewNodeRecord = {
-          id: childContainer.id,
-          refNodeId: childContainer.id,
-          kind: 'neuron-group',
-          label: childContainer.label ?? childContainer.id,
-          container: childContainer,
+        id: childGroup.id,
+        refNodeId: childGroup.id,
+        kind: 'neuron-group',
+        label: childGroup.label ?? childGroup.id,
+        container: childGroup,
       };
-      const nextTrail = [...trail, childContainer.id];
-      if (!pathById.has(childContainer.id)) {
-        pathById.set(childContainer.id, nextTrail);
+      const nextTrail = [...trail, childGroup.id];
+      if (!pathById.has(childGroup.id)) {
+        pathById.set(childGroup.id, nextTrail);
       }
-      if (!nodeById.has(childContainer.id)) {
-        nodeById.set(childContainer.id, record);
+      if (!nodeById.has(childGroup.id)) {
+        nodeById.set(childGroup.id, record);
       }
-      parentContainerIdByNodeId.set(childContainer.id, containerId);
-      if (trail.includes(childContainer.id)) {
+      parentGroupIdByNodeId.set(childGroup.id, groupId);
+      if (trail.includes(childGroup.id)) {
         continue;
       }
-      visitContainer(childContainer.id, nextTrail);
+      visitGroup(childGroup.id, nextTrail);
     }
   };
 
-  if (rootContainer) {
-    visitContainer(rootContainer.id, []);
+  if (rootGroup) {
+    visitGroup(rootGroup.id, []);
   }
 
-  for (const nodeId of bodyInputIds) {
-    const record = createSignalRecord(
-      nodeId,
-      'input',
-      inputEndpointByNodeId,
-      inputEndpointIdByNodeId,
-      outputEndpointByNodeId,
-      outputEndpointIdByNodeId
-    );
+  // 未被任何分组引用的信号节点仍显示在 root 层（与旧"游离 body 端点"语义一致）。
+  for (const nodeId of [...inputNodeIds, ...outputNodeIds]) {
+    if (nodeById.has(nodeId)) {
+      continue;
+    }
+    const node = nodeRecordById.get(nodeId);
+    const record = node && (isInputNode(node) || isOutputNode(node)) ? createSignalRecord(node) : null;
+    if (!record) {
+      continue;
+    }
     if (!pathById.has(nodeId)) {
       pathById.set(nodeId, [nodeId]);
     }
-    if (!nodeById.has(nodeId)) {
-      nodeById.set(nodeId, record);
-    }
-    if (record.endpoint) {
-      endpointByViewNodeId.set(nodeId, record.endpoint);
-    }
-  }
-
-  for (const nodeId of bodyOutputIds) {
-    const record = createSignalRecord(
-      nodeId,
-      'output',
-      inputEndpointByNodeId,
-      inputEndpointIdByNodeId,
-      outputEndpointByNodeId,
-      outputEndpointIdByNodeId
-    );
-    if (!pathById.has(nodeId)) {
-      pathById.set(nodeId, [nodeId]);
-    }
-    if (!nodeById.has(nodeId)) {
-      nodeById.set(nodeId, record);
-    }
-    if (record.endpoint) {
-      endpointByViewNodeId.set(nodeId, record.endpoint);
-    }
+    nodeById.set(nodeId, record);
   }
 
   return {
     pathById,
     nodeById,
-    structuralPreflight,
-    containerById,
-    childRefsByContainerId: structuralPreflight.childRefsByContainerId,
-    parentContainerIdByNodeId,
-    linkById,
-    endpointByViewNodeId,
-    bodyInputNodeIds: bodyInputIds,
-    bodyOutputNodeIds: bodyOutputIds,
+    structuralIssues,
+    groupById,
+    childRefsByGroupId,
+    parentGroupIdByNodeId,
+    leafLinkById,
+    inputNodeIds,
+    outputNodeIds,
     rootNodeIds: rootChildren.map((child) => child.id),
+    rootGroup,
   };
 };
 
@@ -707,12 +557,12 @@ const collectLeafIds = (
       return;
     }
 
-    const container = candidate.container ?? indexes.containerById.get(candidate.refNodeId);
-    if (!container) {
+    const group = candidate.container ?? indexes.groupById.get(candidate.refNodeId);
+    if (!group) {
       return;
     }
 
-    for (const childRef of indexes.childRefsByContainerId.get(container.id) ?? []) {
+    for (const childRef of indexes.childRefsByGroupId.get(group.id) ?? []) {
       const child = indexes.nodeById.get(childRef.nodeId);
       if (child) {
         visit(child);
@@ -728,7 +578,7 @@ const getScopeNodeIdForLeaf = (
   leafId: string,
   pathById: Map<string, string[]>,
   currentPath: string[],
-  expandedContainerIds: Set<string>
+  expandedGroupIds: Set<string>
 ): string | null => {
   const trail = pathById.get(leafId);
   if (!trail) {
@@ -750,7 +600,7 @@ const getScopeNodeIdForLeaf = (
     return null;
   }
 
-  if (!expandedContainerIds.has(directChildId)) {
+  if (!expandedGroupIds.has(directChildId)) {
     return directChildId;
   }
 
@@ -758,39 +608,28 @@ const getScopeNodeIdForLeaf = (
 };
 
 const collectAggregateLinks = (
-  connections: AgentConnection[],
-  synapseInfoByConnectionId: Map<string, GraphViewSynapseInfo>,
+  leafLinks: MatrixLeafLinkRef[],
   pathById: Map<string, string[]>,
   currentPath: string[],
-  expandedContainerIds: Set<string>
+  expandedGroupIds: Set<string>
 ): AggregateLinkView[] => {
   const aggregateMap = new Map<string, AggregateLinkView>();
 
-  for (const connection of connections) {
-    const fromNodeId = getScopeNodeIdForLeaf(connection.from.nodeId, pathById, currentPath, expandedContainerIds);
-    const toNodeId = getScopeNodeIdForLeaf(connection.to.nodeId, pathById, currentPath, expandedContainerIds);
+  for (const leafLink of leafLinks) {
+    const fromNodeId = getScopeNodeIdForLeaf(leafLink.sourceNodeId, pathById, currentPath, expandedGroupIds);
+    const toNodeId = getScopeNodeIdForLeaf(leafLink.targetNodeId, pathById, currentPath, expandedGroupIds);
     if (!fromNodeId || !toNodeId || fromNodeId === toNodeId) {
       continue;
     }
 
     const key = `${fromNodeId}->${toNodeId}`;
-    const synapseInfo = synapseInfoByConnectionId.get(connection.id) ?? null;
-    const resolvedWeight = synapseInfo?.effectiveWeight;
-    const hasResolvedWeight = resolvedWeight != null;
-    const effectiveWeight = hasResolvedWeight ? resolvedWeight : FALLBACK_WEIGHT_VALUE;
-    const synapseModelId = synapseInfo?.synapseModelId ?? null;
     const current = aggregateMap.get(key);
     if (current) {
-      current.leafLinkIds.push(connection.id);
+      current.leafLinkIds.push(leafLink.id);
       current.count += 1;
-      current.totalWeight += effectiveWeight;
-      if (hasResolvedWeight) {
-        current.resolvedWeightCount += 1;
-      } else {
-        current.unresolvedWeightCount += 1;
-      }
-      if (synapseModelId && !current.synapseModelIds.includes(synapseModelId)) {
-        current.synapseModelIds.push(synapseModelId);
+      current.totalWeight += leafLink.weight;
+      if (!current.kinds.includes(leafLink.kind)) {
+        current.kinds.push(leafLink.kind);
       }
       continue;
     }
@@ -798,12 +637,10 @@ const collectAggregateLinks = (
     aggregateMap.set(key, {
       fromNodeId,
       toNodeId,
-      leafLinkIds: [connection.id],
+      leafLinkIds: [leafLink.id],
       count: 1,
-      totalWeight: effectiveWeight,
-      resolvedWeightCount: hasResolvedWeight ? 1 : 0,
-      unresolvedWeightCount: hasResolvedWeight ? 0 : 1,
-      synapseModelIds: synapseModelId ? [synapseModelId] : [],
+      totalWeight: leafLink.weight,
+      kinds: [leafLink.kind],
     });
   }
 
@@ -813,25 +650,31 @@ const collectAggregateLinks = (
 const getCurrentChildren = (
   indexes: AgentGraphViewIndexes,
   navigationPath: string[],
-  rootContainerId: string
-): { currentContainer: RootContainerView | BrainContainerNode; currentChildren: AgentGraphViewNodeRecord[]; currentContainerKind: 'root' | 'neuron-group' } => {
-  const rootContainer = indexes.containerById.get(rootContainerId) ?? null;
-  if (navigationPath.length === 0 || (navigationPath.length === 1 && navigationPath[0] === rootContainerId)) {
+  rootGroupId: string
+): {
+  currentGroup: RootGroupView | MatrixGroup;
+  currentChildren: AgentGraphViewNodeRecord[];
+  currentContainerKind: 'root' | 'neuron-group';
+} => {
+  const rootGroup = indexes.groupById.get(rootGroupId) ?? null;
+  // 单层 root 画布语义：空路径与仅含 root 组的路径都落在同一扁平层
+  // （root 组直属子节点 + 未被分组引用的信号节点），进入 root 组不是独立 scope。
+  if (navigationPath.length === 0 || (navigationPath.length === 1 && navigationPath[0] === rootGroupId)) {
     const currentChildren = mergeDistinctNodeRecords(
       indexes.rootNodeIds
         .map((nodeId) => indexes.nodeById.get(nodeId))
         .filter((node): node is AgentGraphViewNodeRecord => node != null),
       getUnownedSignalRecords(indexes)
     );
-    if (rootContainer) {
+    if (rootGroup) {
       return {
-        currentContainer: rootContainer,
+        currentGroup: rootGroup,
         currentChildren,
         currentContainerKind: 'neuron-group',
       };
     }
     return {
-      currentContainer: { id: 'root', children: currentChildren },
+      currentGroup: { id: 'root', children: currentChildren },
       currentChildren,
       currentContainerKind: 'root',
     };
@@ -847,14 +690,14 @@ const getCurrentChildren = (
       getUnownedSignalRecords(indexes)
     );
     return {
-      currentContainer: { id: 'root', children: fallbackChildren },
+      currentGroup: { id: 'root', children: fallbackChildren },
       currentChildren: fallbackChildren,
       currentContainerKind: 'root',
     };
   }
 
-  const container = currentNode.container ?? indexes.containerById.get(currentNode.refNodeId);
-  if (!container) {
+  const group = currentNode.container ?? indexes.groupById.get(currentNode.refNodeId);
+  if (!group) {
     const fallbackChildren = mergeDistinctNodeRecords(
       indexes.rootNodeIds
         .map((nodeId) => indexes.nodeById.get(nodeId))
@@ -862,51 +705,59 @@ const getCurrentChildren = (
       getUnownedSignalRecords(indexes)
     );
     return {
-      currentContainer: { id: 'root', children: fallbackChildren },
+      currentGroup: { id: 'root', children: fallbackChildren },
       currentChildren: fallbackChildren,
       currentContainerKind: 'root',
     };
   }
 
-  const currentChildren = (indexes.childRefsByContainerId.get(container.id) ?? [])
+  const currentChildren = (indexes.childRefsByGroupId.get(group.id) ?? [])
     .map((childRef) => indexes.nodeById.get(childRef.nodeId))
     .filter((node): node is AgentGraphViewNodeRecord => node != null);
 
   return {
-    currentContainer: container,
+    currentGroup: group,
     currentChildren,
     currentContainerKind: 'neuron-group',
   };
 };
 
 export const buildAgentGraphViewModel = ({
-  agent,
+  document,
   navigationPath,
   draftNodePositions,
   runtimeActiveNodeIds,
   installedSummary: _installedSummary,
-  projectedVisionCellCount,
   worldRegistry,
 }: {
-  agent: AgentIR;
+  document: MatrixAgentDocument;
   navigationPath: string[];
   draftNodePositions: NodePositionDraftMap;
   runtimeActiveNodeIds: string[];
-  installedSummary?: AgentIRSummary;
-  projectedVisionCellCount?: number;
+  installedSummary?: unknown;
   worldRegistry: WorldRegistry;
 }): AgentGraphViewModel => {
-  const structuralPreflight = preflightBrainStructure(agent.brain, collectAgentSignalNodeIds(agent));
-  const indexes = buildIndexes(agent, worldRegistry, structuralPreflight, projectedVisionCellCount);
+  const structuralIssues = collectMatrixDocumentIssues(document);
+  const indexes = buildIndexes(document, structuralIssues);
+  // 单层 root 画布语义：仅含 root 组的路径折叠成 root scope（进入 root 组是视图上的 no-op）。
   const normalizedNavigationPath =
-    navigationPath.length === 1 && navigationPath[0] === agent.brain.rootContainerId ? [] : navigationPath;
-  const compiledEndpointIds = resolveCompiledAgentBodyEndpointIds(agent, worldRegistry);
-  const installedBodyInputNodeIds = new Set(compiledEndpointIds.bodyInputNodeIds);
-  const installedBodyOutputNodeIds = new Set(compiledEndpointIds.bodyOutputNodeIds);
-  const { currentContainer, currentChildren, currentContainerKind } = getCurrentChildren(
+    navigationPath.length === 1 && navigationPath[0] === document.rootGroupId ? [] : navigationPath;
+  const installedInputNodeIds = new Set(
+    document.nodes
+      .filter((node): node is MatrixInputSpec => isInputNode(node))
+      .filter((node) => worldRegistry.resolveInputBinding(node.source) != null)
+      .map((node) => node.id)
+  );
+  const installedOutputNodeIds = new Set(
+    document.nodes
+      .filter((node): node is MatrixOutputSpec => isOutputNode(node))
+      .filter((node) => worldRegistry.resolveOutputBinding(node.target) != null)
+      .map((node) => node.id)
+  );
+  const { currentGroup, currentChildren, currentContainerKind } = getCurrentChildren(
     indexes,
     navigationPath,
-    agent.brain.rootContainerId
+    document.rootGroupId
   );
   const currentScope = normalizedNavigationPath.length === 0 ? 'root' : 'child';
   const scopeKey = normalizedNavigationPath.length === 0 ? 'root' : normalizedNavigationPath.join('/');
@@ -928,43 +779,35 @@ export const buildAgentGraphViewModel = ({
       containerLeafIds.add(leafId);
     }
   }
-  const containerConnections = agent.connections.filter(
-    (connection) => containerLeafIds.has(connection.from.nodeId) && containerLeafIds.has(connection.to.nodeId)
+  const containerLeafLinks = [...indexes.leafLinkById.values()].filter(
+    (leafLink) => containerLeafIds.has(leafLink.sourceNodeId) && containerLeafIds.has(leafLink.targetNodeId)
   );
-  const synapseModelsById = createSynapseModelIndex(agent);
-  const synapseInfoByConnectionId = new Map<string, GraphViewSynapseInfo>(
-    agent.connections.map((connection) => [
-      connection.id,
-      resolveConnectionSynapseInfo(connection, synapseModelsById),
-    ])
-  );
-  const expandedContainerIds = new Set(
+  const expandedGroupIds = new Set(
     currentChildren
-      .filter((node) => isNodeExpanded(agent, node))
+      .filter((node) => isNodeExpanded(document, node))
       .map((node) => node.id)
   );
   const aggregateLinks = collectAggregateLinks(
-    containerConnections,
-    synapseInfoByConnectionId,
+    containerLeafLinks,
     indexes.pathById,
     currentPath,
-    expandedContainerIds
+    expandedGroupIds
   );
-  const boundaryAggregateLinks: AggregateLinkView[] = [];
 
   for (const [index, node] of currentChildren.entries()) {
-    const position = getLayoutPosition(agent, node, index, currentScope, draftNodePositions);
-    const expanded = isNodeExpanded(agent, node);
-    const groupChildren = getContainerChildRecords(node, indexes);
-    const size = expanded ? getExpandedGroupSize(groupChildren, agent) : getNodeSize(node);
-    const childCount =
-      groupChildren.length;
+    const position = getLayoutPosition(document, node, index, currentScope, draftNodePositions);
+    const expanded = isNodeExpanded(document, node);
+    const groupChildren = getGroupChildRecords(node, indexes);
+    const size = expanded ? getExpandedGroupSize(groupChildren, document) : getNodeSize(node);
+    const childCount = groupChildren.length;
     const runtimeInstalledLeafCount =
-      node.kind === 'signal'
-        ? node.endpoint?.scope === 'bodyInput'
-          ? (installedBodyInputNodeIds.has(node.refNodeId) ? 1 : 0)
-          : (installedBodyOutputNodeIds.has(node.refNodeId) ? 1 : 0)
-        : 0;
+      node.kind === 'signal' && node.signal
+        ? isInputNode(node.signal)
+          ? (installedInputNodeIds.has(node.refNodeId) ? 1 : 0)
+          : (installedOutputNodeIds.has(node.refNodeId) ? 1 : 0)
+        : node.kind === 'neuron'
+          ? 1
+          : 0;
     const direction = getNodeDirection(node);
     const leaf = isLeafNode(node);
     const capabilities = getGraphLinkCapabilities(
@@ -984,7 +827,7 @@ export const buildAgentGraphViewModel = ({
       id: node.id,
       viewId: node.id,
       refNodeId: node.refNodeId,
-      rootContainer: node.refNodeId === agent.brain.rootContainerId,
+      rootContainer: node.refNodeId === document.rootGroupId,
       label: node.label,
       kind: node.kind,
       x: position.x,
@@ -1015,23 +858,23 @@ export const buildAgentGraphViewModel = ({
       continue;
     }
 
-    const childOffset = getExpandedChildOffset(groupChildren, agent);
+    const childOffset = getExpandedChildOffset(groupChildren, document);
 
     for (const [childIndex, child] of groupChildren.entries()) {
-      const childLayoutPosition = agent.layout?.nodes[getLayoutNodeKey(child)]?.position;
+      const childLayoutPosition = document.layout?.nodes[getLayoutNodeKey(child)]?.position;
       const childPosition = childLayoutPosition ?? getDefaultExpandedChildPosition(child, childIndex);
-      const size = getStoredNodeSize(child);
-      const direction = getNodeDirection(child);
-      const leaf = isLeafNode(child);
-      const capabilities = getGraphLinkCapabilities(
+      const childSize = getStoredNodeSize(child);
+      const childDirection = getNodeDirection(child);
+      const childLeaf = isLeafNode(child);
+      const childCapabilities = getGraphLinkCapabilities(
         {
           refNodeId: child.id,
           kind: child.kind,
-          leaf,
+          leaf: childLeaf,
           proxy: false,
           local: true,
           previewOnly: false,
-          direction,
+          direction: childDirection,
         },
         currentScope
       );
@@ -1045,20 +888,20 @@ export const buildAgentGraphViewModel = ({
         kind: child.kind,
         x: position.x + childPosition.x + childOffset.x,
         y: position.y + childPosition.y + childOffset.y,
-        width: size.width,
-        height: size.height,
+        width: childSize.width,
+        height: childSize.height,
         parentId: node.id,
         detail: createNodeDetail(child, 0, 0),
-        editable: leaf,
+        editable: childLeaf,
         navigable: isContainerNode(child),
-        leaf,
+        leaf: childLeaf,
         proxy: false,
         movable: currentScope === 'root',
         local: true,
         previewOnly: false,
-        direction,
-        connectableSource: capabilities.canSource,
-        connectableTarget: capabilities.canTarget,
+        direction: childDirection,
+        connectableSource: childCapabilities.canSource,
+        connectableTarget: childCapabilities.canTarget,
         expanded: false,
         expansionParentId: node.id,
         expansionOffsetX: AGENT_GRAPH_EXPANDED_GROUP_PADDING,
@@ -1080,50 +923,34 @@ export const buildAgentGraphViewModel = ({
   }
   const localLeafIds = new Set(nodes.filter((node) => node.local && node.leaf && !node.proxy).map((node) => node.refNodeId));
   const nodeIdsInView = new Set(nodes.map((node) => node.id));
-  const viewConnectionById = new Map(containerConnections.map((connection) => [connection.id, connection]));
-  const links: GraphViewLink[] = [...aggregateLinks, ...boundaryAggregateLinks]
+  const links: GraphViewLink[] = aggregateLinks
     .filter((link) => nodeIdsInView.has(link.fromNodeId) && nodeIdsInView.has(link.toNodeId))
     .map((link) => {
       const fromViewNode = renderNodeByRefId.get(link.fromNodeId);
       const toViewNode = renderNodeByRefId.get(link.toNodeId);
       const isDirectLeafLink = link.count === 1 && Boolean(fromViewNode?.leaf && toViewNode?.leaf);
-      const connectionId = link.leafLinkIds[0] ?? `aggregate:${link.fromNodeId}:${link.toNodeId}`;
-      const synapseSummary: GraphViewSynapseSummary = {
-        synapseModelIds: [...link.synapseModelIds],
-        resolvedWeightCount: link.resolvedWeightCount,
-        unresolvedWeightCount: link.unresolvedWeightCount,
-        resolvedWeightTotal: link.totalWeight,
-      };
-      const connection = isDirectLeafLink
-        ? viewConnectionById.get(connectionId)
-        : null;
 
-      if (isDirectLeafLink && connection) {
-        const synapseInfo = synapseInfoByConnectionId.get(connection.id) ?? null;
-        const effectiveWeight = synapseInfo?.effectiveWeight ?? null;
-        const resolvedWeight = effectiveWeight ?? FALLBACK_WEIGHT_VALUE;
+      if (isDirectLeafLink) {
+        const leafLinkId = link.leafLinkIds[0]!;
         return {
-          id: connection.id,
+          id: leafLinkId,
           fromNodeId: fromViewNode?.viewId ?? link.fromNodeId,
           toNodeId: toViewNode?.viewId ?? link.toNodeId,
-          fromRefNodeId: connection.from.nodeId,
-          toRefNodeId: connection.to.nodeId,
-          weight: resolvedWeight,
-          weightDisplay: formatWeightDisplay(effectiveWeight),
+          fromRefNodeId: link.fromNodeId,
+          toRefNodeId: link.toNodeId,
+          weight: link.totalWeight,
+          weightDisplay: formatWeightDisplay(link.totalWeight),
           count: 1,
           aggregate: false,
-          leafLinkIds: [connection.id],
+          leafLinkIds: [leafLinkId],
           inspectable: true,
           editable: true,
-          synapse: synapseInfo,
-          synapseSummary: {
-            synapseModelIds: synapseInfo?.synapseModelId ? [synapseInfo.synapseModelId] : [],
-            resolvedWeightCount: effectiveWeight == null ? 0 : 1,
-            unresolvedWeightCount: effectiveWeight == null ? 1 : 0,
-            resolvedWeightTotal: effectiveWeight ?? FALLBACK_WEIGHT_VALUE,
-          },
+          kind: link.kinds[0] ?? 'chem',
         };
       }
+
+      const kind: GraphViewLink['kind'] =
+        link.kinds.length === 1 ? link.kinds[0] ?? 'chem' : 'mixed';
 
       return {
         id: `aggregate:${link.fromNodeId}:${link.toNodeId}`,
@@ -1138,8 +965,7 @@ export const buildAgentGraphViewModel = ({
         leafLinkIds: [...link.leafLinkIds],
         inspectable: true,
         editable: true,
-        synapse: null,
-        synapseSummary,
+        kind,
       };
     });
 
@@ -1164,7 +990,7 @@ export const buildAgentGraphViewModel = ({
   return {
     indexes,
     breadcrumbs,
-    currentContainer,
+    currentContainer: currentGroup,
     currentChildren,
     currentScope,
     currentContainerKind,

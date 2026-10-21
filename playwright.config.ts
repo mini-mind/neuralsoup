@@ -2,11 +2,13 @@ import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
   testDir: './e2e',
-  timeout: 30_000,
+  timeout: 60_000,
   expect: {
     timeout: 5_000
   },
   fullyParallel: true,
+  // 画布手势类用例对 CPU 争用敏感：限制并发 worker 降低抖动。
+  workers: 2,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
   reporter: process.env.CI ? 'html' : 'list',

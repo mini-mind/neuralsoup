@@ -2,6 +2,49 @@ import { expect } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { selectors } from './selectors';
 
+/**
+ * 右键拖拽平移画布，把目标节点拖到画布可视区内。
+ * Chromium 会把越界鼠标坐标钳到窗口内，大距离平移按多次迭代完成。
+ */
+export const panNodeIntoView = async (page: Page, nodeSelector: string, maxAttempts = 10) => {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const canvasBox = await page.locator(selectors.topologyCanvas).boundingBox();
+    const nodeBox = await page.locator(nodeSelector).first().boundingBox();
+    if (!canvasBox || !nodeBox) {
+      return;
+    }
+
+    const inside =
+      nodeBox.x > canvasBox.x &&
+      nodeBox.y > canvasBox.y &&
+      nodeBox.x + nodeBox.width < canvasBox.x + canvasBox.width &&
+      nodeBox.y + nodeBox.height < canvasBox.y + canvasBox.height;
+    if (inside) {
+      return;
+    }
+
+    // 起手点固定在画布左缘的场景 padding 区（避开节点，否则右键拖拽会变成连线手势）。
+    // 节点在可视区下方时从左下角起手向上拖，上方时从左上角起手向下拖，单次即可覆盖整个画布高度。
+    const startX = canvasBox.x + 20;
+    const nodeBelow =
+      nodeBox.y + nodeBox.height / 2 > canvasBox.y + canvasBox.height;
+    const startY = nodeBelow ? canvasBox.y + canvasBox.height - 20 : canvasBox.y + 20;
+    const rawEndX = startX + (canvasBox.x + canvasBox.width / 2 - (nodeBox.x + nodeBox.width / 2));
+    const rawEndY = startY + (canvasBox.y + canvasBox.height / 2 - (nodeBox.y + nodeBox.height / 2));
+    const endX = Math.min(Math.max(rawEndX, canvasBox.x + 12), canvasBox.x + canvasBox.width - 12);
+    const endY = Math.min(Math.max(rawEndY, canvasBox.y + 12), canvasBox.y + canvasBox.height - 12);
+    if (Math.abs(endX - startX) < 4 && Math.abs(endY - startY) < 4) {
+      return;
+    }
+
+    await page.mouse.move(startX, startY);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(endX, endY, { steps: 8 });
+    await page.mouse.up({ button: 'right' });
+    await page.waitForTimeout(120);
+  }
+};
+
 type Point = { x: number; y: number };
 
 export const parsePointPair = (value: string): Point => {
@@ -113,7 +156,17 @@ export const rightClickAt = async (page: Page, point: Point) => {
 };
 
 export const rightClickLocator = async (page: Page, selector: string) => {
-  await rightClickAt(page, await getLocatorCenter(page, selector));
+  // CPU 争用下单击派发可能丢失；重试直到上下文菜单出现。
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await rightClickAt(page, await getLocatorCenter(page, selector));
+    try {
+      await expect(page.locator(selectors.topologyContextMenu)).toBeVisible({ timeout: 2000 });
+      return;
+    } catch {
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(150);
+    }
+  }
   await expect(page.locator(selectors.topologyContextMenu)).toBeVisible();
 };
 
@@ -135,4 +188,4 @@ export const doubleClickNode = async (page: Page, selector: string) => {
 };
 
 export const getCreatedLinkLocator = (page: Page, fromId: string, toId: string): Locator =>
-  page.locator(`[data-testid^="topology-link-link-${fromId}-${toId}-"]`).first();
+  page.locator(`[data-testid="topology-link-chem:${fromId}->${toId}"]`).first();

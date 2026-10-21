@@ -13,7 +13,7 @@ import { WorldManager } from './WorldManager';
 import { CollisionDetector } from './CollisionDetector';
 import { SimulationSession } from '../runtime/SimulationSession';
 import { type SimulationControlMode } from '../domain/world';
-import type { AgentIR } from '../domain/brain';
+import type { MatrixAgentDocument } from '../domain/brain';
 import type { AgentRuntimeActivitySnapshot, AgentRuntimeStatus } from '../types/agentRuntime';
 import type { HostRuntimeProfile } from '../host';
 
@@ -76,8 +76,8 @@ export class SimulationEngine {
         worldManager: this.worldManager,
         collisionDetector: this.collisionDetector,
         worldRegistry: hostProfile.worldRegistry,
-        createInitialAgentIR: (visionCells) => hostProfile.createSeedAgentIR(visionCells, '默认 Agent'),
-        reconcileAgentIRToWorld: hostProfile.reconcileAgentIR,
+        createInitialAgentDocument: (visionCells) => hostProfile.createSeedAgentDocument(visionCells, '默认 Agent'),
+        reconcileAgentDocumentToWorld: hostProfile.reconcileAgentDocument,
       },
       {
         world: {
@@ -90,8 +90,8 @@ export class SimulationEngine {
     );
   }
 
-  public setAgentIR(agent: AgentIR): AgentRuntimeStatus {
-    const status = this.session.setAgentIR(agent);
+  public setAgentDocument(agent: MatrixAgentDocument): AgentRuntimeStatus {
+    const status = this.session.setAgentDocument(agent);
     this.emitAgentRuntimeStatus(status);
     this.emitAgentRuntimeActivity(this.getAgentRuntimeActivitySnapshot());
     return status;

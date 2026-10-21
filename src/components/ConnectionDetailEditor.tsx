@@ -4,19 +4,11 @@ interface InspectorConnection {
   id: string;
   from: string;
   to: string;
-  synapseModelId: string;
-  parameterOverrides: {
-    weight?: number;
-    delayMs?: number;
-  };
-  resolvedParameters: {
-    weight: number;
-    delayMs: number;
-  };
-  defaultParameters: {
-    weight: number | null;
-    delayMs: number | null;
-  };
+  /** chem=化学突触（有向单格权重），gap=电突触（对称对）。 */
+  kind: 'chem' | 'gap';
+  weight: number;
+  /** 两端都是神经元时才允许在 chem/gap 之间切换。 */
+  canToggleGap: boolean;
 }
 
 interface ConnectionDetailEditorProps {
@@ -39,79 +31,36 @@ const parseCommittedNumber = (rawValue: string): number | null => {
   return Number.isFinite(parsed) ? parsed : null;
 };
 
-export const resolveConnectionOverridePayload = ({
-  defaultParameters,
-  nextWeightValue,
-  nextDelayMsValue,
-}: {
-  defaultParameters: InspectorConnection['defaultParameters'];
-  nextWeightValue: number;
-  nextDelayMsValue: number;
-}) => {
-  const normalizedWeightValue = Number.isFinite(nextWeightValue) ? nextWeightValue : 0;
-  const normalizedDelayMsValue = Number.isFinite(nextDelayMsValue) ? nextDelayMsValue : 0;
-  const nextWeightOverride =
-    defaultParameters.weight != null && normalizedWeightValue === defaultParameters.weight ? undefined : normalizedWeightValue;
-  const nextDelayMsOverride =
-    defaultParameters.delayMs != null && normalizedDelayMsValue === defaultParameters.delayMs ? undefined : normalizedDelayMsValue;
-
-  return {
-    resolvedParameters: {
-      weight: normalizedWeightValue,
-      delayMs: normalizedDelayMsValue,
-    },
-    parameterOverrides: {
-      ...(nextWeightOverride == null ? {} : { weight: nextWeightOverride }),
-      ...(nextDelayMsOverride == null ? {} : { delayMs: nextDelayMsOverride }),
-    },
-  };
-};
-
 const ConnectionDetailEditor: React.FC<ConnectionDetailEditorProps> = ({ connection, onUpdate }) => {
-  const [synapseModelId, setSynapseModelId] = useState(connection.synapseModelId);
-  const [weightValue, setWeightValue] = useState(connection.resolvedParameters.weight);
-  const [delayMsValue, setDelayMsValue] = useState(connection.resolvedParameters.delayMs);
-  const [weightInput, setWeightInput] = useState(String(connection.resolvedParameters.weight));
-  const [delayMsInput, setDelayMsInput] = useState(String(connection.resolvedParameters.delayMs));
+  const [kind, setKind] = useState(connection.kind);
+  const [weightValue, setWeightValue] = useState(connection.weight);
+  const [weightInput, setWeightInput] = useState(String(connection.weight));
   const [weightInvalid, setWeightInvalid] = useState(false);
-  const [delayMsInvalid, setDelayMsInvalid] = useState(false);
 
   useEffect(() => {
-    setSynapseModelId(connection.synapseModelId);
-    setWeightValue(connection.resolvedParameters.weight);
-    setDelayMsValue(connection.resolvedParameters.delayMs);
-    setWeightInput(String(connection.resolvedParameters.weight));
-    setDelayMsInput(String(connection.resolvedParameters.delayMs));
+    setKind(connection.kind);
+    setWeightValue(connection.weight);
+    setWeightInput(String(connection.weight));
     setWeightInvalid(false);
-    setDelayMsInvalid(false);
-  }, [connection.id, connection.resolvedParameters.delayMs, connection.resolvedParameters.weight, connection.synapseModelId]);
+  }, [connection.id, connection.kind, connection.weight]);
 
   const emitUpdate = ({
-    nextSynapseModelId = synapseModelId,
+    nextKind = kind,
     nextWeightValue = weightValue,
-    nextDelayMsValue = delayMsValue,
   }: {
-    nextSynapseModelId?: string;
+    nextKind?: 'chem' | 'gap';
     nextWeightValue?: number;
-    nextDelayMsValue?: number;
   }) => {
-    const payload = resolveConnectionOverridePayload({
-      defaultParameters: connection.defaultParameters,
-      nextWeightValue,
-      nextDelayMsValue,
-    });
-
     onUpdate({
       ...connection,
-      synapseModelId: nextSynapseModelId,
-      resolvedParameters: payload.resolvedParameters,
-      parameterOverrides: payload.parameterOverrides,
+      kind: nextKind,
+      weight: nextWeightValue,
     });
   };
 
-  const handleSynapseModelIdChange = (nextSynapseModelId: string) => {
-    setSynapseModelId(nextSynapseModelId);
-    emitUpdate({ nextSynapseModelId });
+  const handleKindChange = (nextKind: 'chem' | 'gap') => {
+    setKind(nextKind);
+    emitUpdate({ nextKind });
   };
 
   const handleWeightChange = (rawValue: string) => {
@@ -127,19 +76,6 @@ const ConnectionDetailEditor: React.FC<ConnectionDetailEditorProps> = ({ connect
     emitUpdate({ nextWeightValue });
   };
 
-  const handleDelayMsChange = (rawValue: string) => {
-    setDelayMsInput(rawValue);
-    const nextDelayMsValue = parseCommittedNumber(rawValue);
-    if (nextDelayMsValue == null) {
-      setDelayMsInvalid(rawValue.trim() !== '');
-      return;
-    }
-
-    setDelayMsInvalid(false);
-    setDelayMsValue(nextDelayMsValue);
-    emitUpdate({ nextDelayMsValue });
-  };
-
   const handleWeightBlur = () => {
     if (!weightInvalid) {
       return;
@@ -149,22 +85,14 @@ const ConnectionDetailEditor: React.FC<ConnectionDetailEditorProps> = ({ connect
     setWeightInvalid(false);
   };
 
-  const handleDelayMsBlur = () => {
-    if (!delayMsInvalid) {
-      return;
-    }
-
-    setDelayMsInput(String(delayMsValue));
-    setDelayMsInvalid(false);
-  };
-
   return (
     <div className="topology-detail-editor">
       <div className="topology-detail-copy">
-        当前修改的是该 connection 实例的 synapse model reference 与 parameter overrides，不会修改 synapse model 模板。
+        当前编辑的是矩阵里这两节点之间的突触条目：chem 写单个有向格，gap 对称写两格。delay 等动力学参数已提升为文档级
+        chemParams，不在单条连接上编辑。
       </div>
-      {(weightInvalid || delayMsInvalid) && (
-        <div className="topology-detail-copy">无效数值不会写回 AgentIR；失焦后会恢复到上次有效值。</div>
+      {weightInvalid && (
+        <div className="topology-detail-copy">无效数值不会写回文档；失焦后会恢复到上次有效值。</div>
       )}
 
       <div className="topology-detail-section">
@@ -175,22 +103,28 @@ const ConnectionDetailEditor: React.FC<ConnectionDetailEditorProps> = ({ connect
       </div>
 
       <div className="topology-detail-section">
-        <label className="topology-detail-label" htmlFor="connection-synapse-model-id-input">
-          synapseModelId（实例 model reference）
+        <label className="topology-detail-label" htmlFor="connection-kind-select">
+          突触种类
         </label>
-        <input
-          id="connection-synapse-model-id-input"
-          data-testid="connection-synapse-model-id-input"
+        <select
+          id="connection-kind-select"
+          data-testid="connection-kind-select"
           className="topology-detail-input"
-          type="text"
-          value={synapseModelId}
-          onChange={(event) => handleSynapseModelIdChange(event.target.value)}
-        />
+          value={kind}
+          disabled={!connection.canToggleGap}
+          onChange={(event) => handleKindChange(event.target.value === 'gap' ? 'gap' : 'chem')}
+        >
+          <option value="chem">chem（化学突触）</option>
+          <option value="gap">gap（电突触）</option>
+        </select>
+        {!connection.canToggleGap && (
+          <div className="topology-detail-copy">电突触只允许神经元↔神经元；含信号端点的连接固定为 chem。</div>
+        )}
       </div>
 
       <div className="topology-detail-section">
         <label className="topology-detail-label" htmlFor="connection-weight-input">
-          override.weight
+          weight
         </label>
         <input
           id="connection-weight-input"
@@ -202,23 +136,6 @@ const ConnectionDetailEditor: React.FC<ConnectionDetailEditorProps> = ({ connect
           aria-invalid={weightInvalid}
           onChange={(event) => handleWeightChange(event.target.value)}
           onBlur={handleWeightBlur}
-        />
-      </div>
-
-      <div className="topology-detail-section">
-        <label className="topology-detail-label" htmlFor="connection-delayms-input">
-          override.delayMs
-        </label>
-        <input
-          id="connection-delayms-input"
-          data-testid="connection-delayms-input"
-          className="topology-detail-input"
-          type="number"
-          step="1"
-          value={delayMsInput}
-          aria-invalid={delayMsInvalid}
-          onChange={(event) => handleDelayMsChange(event.target.value)}
-          onBlur={handleDelayMsBlur}
         />
       </div>
     </div>

@@ -1,12 +1,17 @@
 import { useCallback } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type {
-  BrainStructuralPreflight,
-  BrainContainerNode,
-  AgentIR,
-  BodyIRMutationAction,
+  MatrixAgentDocument,
+  MatrixGroup,
+  MatrixNeuronSpec,
 } from '../../domain/brain';
-import { collectAgentSignalNodeIds, mutateBodyIR, preflightBrainStructure } from '../../domain/brain';
+import {
+  appendMatrixNode,
+  collectMatrixDocumentIssues,
+  removeMatrixNodes,
+  withChemEntry,
+  withGapPair,
+} from '../../domain/brain';
 import type { Position } from '../../domain/brain/shared';
 import {
   AGENT_GRAPH_CHILD_SCOPE_OFFSET,
@@ -15,11 +20,15 @@ import {
 } from '../editor/graph/agentGraphViewConstants';
 import {
   type AgentGraphEditingResult,
-  tryReparentAgentNode,
-  tryAggregateAgentNodesIntoGroup,
-  tryCreateNeuronAndConnectInContainer,
-  tryUngroupAgentContainer,
+  tryReparentDocumentNode,
+  tryAggregateDocumentNodesIntoGroup,
+  tryCreateNeuronAndConnectInGroup,
+  tryUngroupDocumentGroup,
 } from '../editor/graph/agentGraphEditing';
+import {
+  createChemLeafLinkId,
+  type MatrixLeafLinkRef,
+} from '../editor/graph/agentGraphViewModel';
 import {
   GRAPH_LAYOUT_ONLY_CHANGE,
   GRAPH_SEMANTIC_CHANGE,
@@ -38,39 +47,17 @@ import type {
 
 type NodePositionDraftMap = Record<string, Position>;
 
-const INPUT_PORT_ID = 'in';
-const OUTPUT_PORT_ID = 'out';
-const NEURON_INPUT_PORT_ID = 'dendrite';
-const NEURON_OUTPUT_PORT_ID = 'axon';
-const DEFAULT_NEURON_PARAMETER_OVERRIDES = {
+const DEFAULT_NEURON_PARAMS = {
   a: 0.02,
   b: 0.2,
   c: -65,
   d: 8,
   threshold: 30,
 } as const;
-const DEFAULT_CONNECTION_PARAMETER_OVERRIDES = {
-  weight: 0.8,
-  delayMs: 0,
-} as const;
+/** 新连线默认权重，与旧连接 override 默认一致。 */
+const DEFAULT_LINK_WEIGHT = 0.8;
+const DEFAULT_OUTPUT_DECAY_PER_SECOND = 4;
 const uniqueIds = (ids: string[]) => Array.from(new Set(ids));
-const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
-
-const hasNeuronModelId = (agent: AgentIR, modelId: string): boolean =>
-  (agent.brain.neuronModels ?? []).some((model) => model.id === modelId);
-
-const hasSynapseModelId = (agent: AgentIR, modelId: string): boolean =>
-  (agent.brain.synapseModels ?? []).some((model) => model.id === modelId);
-
-const resolveDefaultNeuronModelId = (agent: AgentIR): string | null => {
-  const candidate = (agent.brain.neuronModels ?? []).find((model) => isNonEmptyString(model.id));
-  return candidate ? candidate.id : null;
-};
-
-const resolveDefaultSynapseModelId = (agent: AgentIR): string | null => {
-  const candidate = (agent.brain.synapseModels ?? []).find((model) => isNonEmptyString(model.id));
-  return candidate ? candidate.id : null;
-};
 
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -90,41 +77,29 @@ const getNextNumericId = (ids: Iterable<string>, prefix: string) => {
   return maxId + 1;
 };
 
-const getAllBrainNodeIds = (agent: AgentIR) => [
-  ...agent.brain.neurons.map((neuron) => neuron.id),
-  ...agent.brain.containers.map((container) => container.id),
+const getAllDocumentNodeIds = (document: MatrixAgentDocument) => [
+  ...document.nodes.map((node) => node.id),
+  ...document.groups.map((group) => group.id),
 ];
+
+const getSignalNodeIds = (document: MatrixAgentDocument) =>
+  document.nodes.filter((node) => node.kind !== 'neuron').map((node) => node.id);
 
 const isAcceptedGraphEdit = (result: AgentGraphEditingResult): result is Extract<AgentGraphEditingResult, { ok: true }> =>
   result.ok;
 
-const isStructuralGraphEditable = (preflight: BrainStructuralPreflight) => preflight.ok;
-const isCurrentBrainStructurallyEditable = (agent: AgentIR) =>
-  preflightBrainStructure(agent.brain, collectAgentSignalNodeIds(agent)).ok;
-const matchesResolvedPortId = (actualPortId: string | undefined, expectedPortId: string) =>
-  (actualPortId ?? expectedPortId) === expectedPortId;
+const isCurrentDocumentStructurallyEditable = (document: MatrixAgentDocument) =>
+  collectMatrixDocumentIssues(document).length === 0;
 
 const toRoundedPosition = ({ x, y }: GraphPoint): Position => ({
   x: Math.round(x),
   y: Math.round(y),
 });
 
-type AgentLeafNodeRecord = AgentGraphViewNodeRecord & { kind: 'neuron' | 'signal' };
-type AgentSignalNodeRecord = AgentGraphViewNodeRecord & {
-  kind: 'signal';
-  endpoint: NonNullable<AgentGraphViewNodeRecord['endpoint']>;
-};
+type DocumentLeafNodeRecord = AgentGraphViewNodeRecord & { kind: 'neuron' | 'signal' };
 
-const isAgentLeafNodeRecord = (node: AgentGraphViewNodeRecord | null | undefined): node is AgentLeafNodeRecord =>
+const isDocumentLeafNodeRecord = (node: AgentGraphViewNodeRecord | null | undefined): node is DocumentLeafNodeRecord =>
   node?.kind === 'neuron' || node?.kind === 'signal';
-
-const getLeafPortId = (node: AgentLeafNodeRecord, direction: 'input' | 'output') => {
-  if (node.kind === 'neuron') {
-    return direction === 'input' ? NEURON_INPUT_PORT_ID : NEURON_OUTPUT_PORT_ID;
-  }
-
-  return direction === 'input' ? INPUT_PORT_ID : OUTPUT_PORT_ID;
-};
 
 const toStoredPosition = (position: GraphPoint, scope: 'root' | 'child'): Position => {
   if (scope === 'child') {
@@ -175,187 +150,122 @@ const toStoredPositionForViewNode = (
 const toStoredPositionForScope = (position: GraphPoint, scope: 'root' | 'child'): Position =>
   toStoredPosition(position, scope);
 
-const updateAgentLayoutNodeState = (
-  agent: AgentIR,
+const updateDocumentLayoutNodeState = (
+  document: MatrixAgentDocument,
   layoutNodeId: string,
-  updater: (current: NonNullable<AgentIR['layout']>['nodes'][string]) => NonNullable<AgentIR['layout']>['nodes'][string]
-): AgentIR => ({
-  ...agent,
+  updater: (current: NonNullable<MatrixAgentDocument['layout']>['nodes'][string]) => NonNullable<MatrixAgentDocument['layout']>['nodes'][string]
+): MatrixAgentDocument => ({
+  ...document,
   layout: {
-    ...(agent.layout ?? {}),
+    ...(document.layout ?? {}),
     nodes: {
-      ...(agent.layout?.nodes ?? {}),
-      [layoutNodeId]: updater(agent.layout?.nodes[layoutNodeId] ?? {}),
+      ...(document.layout?.nodes ?? {}),
+      [layoutNodeId]: updater(document.layout?.nodes[layoutNodeId] ?? {}),
     },
   },
 });
 
-const updateBrainContainerById = (
-  containers: BrainContainerNode[],
-  containerId: string,
-  updater: (container: BrainContainerNode) => BrainContainerNode
-): BrainContainerNode[] =>
-  containers.map((container) => (container.id === containerId ? updater(container) : container));
+const appendChildToGroup = (
+  document: MatrixAgentDocument,
+  groupId: string,
+  child: MatrixGroup['children'][number]
+): MatrixAgentDocument => ({
+  ...document,
+  groups: document.groups.map((group) =>
+    group.id === groupId
+      ? group.children.some((candidate) => candidate.nodeId === child.nodeId)
+        ? group
+        : { ...group, children: [...group.children, child] }
+      : group
+  ),
+});
 
-const appendChildToContainer = (
-  containers: BrainContainerNode[],
-  containerId: string,
-  child: BrainContainerNode['children'][number]
-): BrainContainerNode[] =>
-  updateBrainContainerById(containers, containerId, (container) =>
-    container.children.some((candidate) => candidate.nodeId === child.nodeId)
-      ? container
-      : {
-          ...container,
-          children: [...container.children, child],
-        }
-  );
-
-const resolveCurrentBrainContainerId = (agent: AgentIR, navigationPath: string[]): string | null => {
+const resolveCurrentDocumentGroupId = (document: MatrixAgentDocument, navigationPath: string[]): string | null => {
   if (navigationPath.length === 0) {
-    return agent.brain.rootContainerId;
+    return document.rootGroupId;
   }
 
   const currentNodeId = navigationPath[navigationPath.length - 1]!;
-  return agent.brain.containers.some((container) => container.id === currentNodeId) ? currentNodeId : null;
+  return document.groups.some((group) => group.id === currentNodeId) ? currentNodeId : null;
 };
 
 const isBrainCanvasEditableScope = (currentContainerKind: 'root' | 'neuron-group') =>
   currentContainerKind === 'root' || currentContainerKind === 'neuron-group';
 
-const getAllSignalNodeIds = (agent: AgentIR) => [
-  ...agent.body.mappings
-    .map((mapping) => mapping.nodeId)
-    .filter((nodeId) => isNonEmptyString(nodeId)),
-  ...agent.connections
-    .flatMap((connection) => [
-      connection.from.scope === 'bodyInput' || connection.from.scope === 'bodyOutput' ? connection.from.nodeId : null,
-      connection.to.scope === 'bodyInput' || connection.to.scope === 'bodyOutput' ? connection.to.nodeId : null,
-    ])
-    .filter((nodeId): nodeId is string => isNonEmptyString(nodeId)),
-];
-
-const toAgentEndpoint = (
-  node: AgentLeafNodeRecord,
-  direction: 'input' | 'output'
-): AgentIR['connections'][number]['from'] => ({
-  scope: node.kind === 'signal' ? (direction === 'output' ? 'bodyInput' : 'bodyOutput') : 'brain',
-  nodeId: node.refNodeId,
-  portId: getLeafPortId(node, direction),
-});
-
-const collectLeafRecordIds = (
-  nodes: AgentGraphViewNodeRecord[],
-  indexes: AgentGraphViewIndexes
+/** 选中分组连同其嵌套子分组的闭包。 */
+const collectRemovableGroupIds = (
+  groupById: Map<string, MatrixGroup>,
+  initialGroupIds: string[]
 ): Set<string> => {
-  const leafNodeIds = new Set<string>();
-
-  const visit = (node: AgentGraphViewNodeRecord) => {
-    if (isAgentLeafNodeRecord(node)) {
-      leafNodeIds.add(node.refNodeId);
+  const removableGroupIds = new Set<string>();
+  const visit = (groupId: string) => {
+    if (removableGroupIds.has(groupId)) {
       return;
     }
 
-    if (node.kind !== 'neuron-group') {
+    removableGroupIds.add(groupId);
+    const group = groupById.get(groupId);
+    if (!group) {
       return;
     }
 
-    const container = node.container ?? indexes.containerById.get(node.refNodeId);
-    if (!container) {
-      return;
-    }
-
-    for (const child of indexes.childRefsByContainerId.get(container.id) ?? []) {
-      const nextNode = indexes.nodeById.get(child.nodeId);
-      if (nextNode) {
-        visit(nextNode);
-        continue;
-      }
-
-      if (child.scope === 'signal') {
-        leafNodeIds.add(child.nodeId);
-      }
-    }
-  };
-
-  nodes.forEach(visit);
-  return leafNodeIds;
-};
-
-const collectRemovableContainerIds = (
-  containersById: Map<string, BrainContainerNode>,
-  initialContainerIds: string[]
-): Set<string> => {
-  const removableContainerIds = new Set<string>();
-  const visit = (containerId: string) => {
-    if (removableContainerIds.has(containerId)) {
-      return;
-    }
-
-    removableContainerIds.add(containerId);
-    const container = containersById.get(containerId);
-    if (!container) {
-      return;
-    }
-
-    for (const child of container.children) {
-      if (child.scope === 'container') {
+    for (const child of group.children) {
+      if (child.scope === 'group') {
         visit(child.nodeId);
       }
     }
   };
 
-  initialContainerIds.forEach(visit);
-  return removableContainerIds;
+  initialGroupIds.forEach(visit);
+  return removableGroupIds;
 };
 
-const collectSelectedContainerIds = (selectedNodes: AgentGraphViewNodeRecord[]): string[] =>
+const collectSelectedGroupIds = (selectedNodes: AgentGraphViewNodeRecord[]): string[] =>
   selectedNodes
     .filter((node) => node.kind === 'neuron-group')
     .map((node) => node.refNodeId);
 
-const collectNeuronIdsInContainers = (
-  containersById: Map<string, BrainContainerNode>,
-  containerIds: Set<string>
+const collectNodeIdsUnderGroups = (
+  groupById: Map<string, MatrixGroup>,
+  groupIds: Set<string>
 ): Set<string> => {
-  const neuronIds = new Set<string>();
-  for (const containerId of containerIds) {
-    const container = containersById.get(containerId);
-    if (!container) {
+  const nodeIds = new Set<string>();
+  for (const groupId of groupIds) {
+    const group = groupById.get(groupId);
+    if (!group) {
       continue;
     }
 
-    for (const child of container.children) {
-      if (child.scope === 'brain') {
-        neuronIds.add(child.nodeId);
+    for (const child of group.children) {
+      if (child.scope !== 'group') {
+        nodeIds.add(child.nodeId);
       }
     }
   }
-  return neuronIds;
+  return nodeIds;
 };
 
-const collectSignalIdsInContainers = (
-  containersById: Map<string, BrainContainerNode>,
-  containerIds: Set<string>
-): Set<string> => {
-  const signalIds = new Set<string>();
-  for (const containerId of containerIds) {
-    const container = containersById.get(containerId);
-    if (!container) {
-      continue;
-    }
-
-    for (const child of container.children) {
-      if (child.scope === 'signal') {
-        signalIds.add(child.nodeId);
-      }
-    }
+/** 由叶子连接引用直接清零对应矩阵格（chem 单格，gap 对称对）。 */
+const removeLeafLinkFromDocument = (
+  document: MatrixAgentDocument,
+  leafLink: MatrixLeafLinkRef
+): MatrixAgentDocument => {
+  const sourceIndex = document.nodes.findIndex((node) => node.id === leafLink.sourceNodeId);
+  const targetIndex = document.nodes.findIndex((node) => node.id === leafLink.targetNodeId);
+  if (sourceIndex < 0 || targetIndex < 0) {
+    return document;
   }
-  return signalIds;
+
+  return leafLink.kind === 'gap'
+    ? withGapPair(document, sourceIndex, targetIndex, 0)
+    : withChemEntry(document, sourceIndex, targetIndex, 0);
 };
 
 interface GraphEditorCommandDependencies {
-  setAgent: (updater: (current: AgentIR) => AgentIR, options?: GraphDocumentChangeOptions) => void;
+  setDocument: (
+    updater: (current: MatrixAgentDocument) => MatrixAgentDocument,
+    options?: GraphDocumentChangeOptions
+  ) => void;
   currentScope: 'root' | 'child';
   currentContainerKind: 'root' | 'neuron-group';
   currentChildren: AgentGraphViewNodeRecord[];
@@ -382,7 +292,7 @@ const resolveViewNode = (viewNodeByViewId: Map<string, GraphViewNode>, nodeId: s
   viewNodeByViewId.get(nodeId) ?? null;
 
 export const useGraphEditorCommands = ({
-  setAgent,
+  setDocument,
   currentScope,
   currentContainerKind,
   currentChildren,
@@ -396,16 +306,17 @@ export const useGraphEditorCommands = ({
   setDraftNodePositions,
   sessionEffects,
 }: GraphEditorCommandDependencies) => {
-  const graphStructureEditable = isStructuralGraphEditable(indexes.structuralPreflight);
+  const graphStructureEditable = indexes.structuralIssues.length === 0;
   const { updateNodeLabelAndParams, updateLinkWeight, updateAggregateLinks } = useGraphEntityDetailCommands({
     graphStructureEditable,
-    setAgent,
+    setDocument,
+    resolveLeafLink: (linkId) => indexes.leafLinkById.get(linkId) ?? null,
   });
-  const commitAgentChange = useCallback(
-    (updater: (current: AgentIR) => AgentIR, options: GraphDocumentChangeOptions) => {
+  const commitDocumentChange = useCallback(
+    (updater: (current: MatrixAgentDocument) => MatrixAgentDocument, options: GraphDocumentChangeOptions) => {
       let committed = false;
-      setAgent((current) => {
-        if (!isCurrentBrainStructurallyEditable(current)) {
+      setDocument((current) => {
+        if (!isCurrentDocumentStructurallyEditable(current)) {
           return current;
         }
 
@@ -419,7 +330,7 @@ export const useGraphEditorCommands = ({
       }, options);
       return committed;
     },
-    [setAgent]
+    [setDocument]
   );
   const resetInteractionTransients = useCallback(
     ({ clearSelection = false, closeDetailModal = false }: { clearSelection?: boolean; closeDetailModal?: boolean } = {}) => {
@@ -466,16 +377,13 @@ export const useGraphEditorCommands = ({
       }
 
       const targetNode = indexes.nodeById.get(targetViewNode.refNodeId);
-      if (!isAgentLeafNodeRecord(targetNode)) {
+      if (!isDocumentLeafNodeRecord(targetNode)) {
         return;
       }
 
       const uniqueSourceNodeIds = uniqueIds(sourceNodeIds);
-      let resolvedSynapseModelId: string | null = null;
-      const nextConnections: AgentIR['connections'] = [];
       const resolvedLinkIds: string[] = [];
-      const attemptedEndpoints = new Set<string>();
-      const timestamp = Date.now();
+      const pendingLinks: Array<{ sourceId: string; targetId: string }> = [];
 
       for (const sourceNodeId of uniqueSourceNodeIds) {
         const sourceViewNode = viewNodeByViewId.get(sourceNodeId);
@@ -484,7 +392,7 @@ export const useGraphEditorCommands = ({
         }
 
         const sourceNode = indexes.nodeById.get(sourceViewNode.refNodeId);
-        if (!isAgentLeafNodeRecord(sourceNode)) {
+        if (!isDocumentLeafNodeRecord(sourceNode)) {
           continue;
         }
 
@@ -499,82 +407,53 @@ export const useGraphEditorCommands = ({
           continue;
         }
 
-        const fromEndpoint = toAgentEndpoint(sourceNode, 'output');
-        const toEndpoint = toAgentEndpoint(targetNode, 'input');
-        const fromPortId = fromEndpoint.portId ?? getLeafPortId(sourceNode, 'output');
-        const toPortId = toEndpoint.portId ?? getLeafPortId(targetNode, 'input');
-        const endpointKey = `${sourceNode.id}:${fromPortId}->${targetNode.id}:${toPortId}`;
-        if (attemptedEndpoints.has(endpointKey)) {
+        // 输入信号是源、输出信号是汇；输入→输出直连在矩阵里非法，直接跳过。
+        if (sourceNode.signal && targetNode.signal) {
           continue;
         }
 
-        attemptedEndpoints.add(endpointKey);
-        const existingLink = [...indexes.linkById.values()].find(
-          (link) =>
-            link.from.scope === fromEndpoint.scope &&
-            link.from.nodeId === fromEndpoint.nodeId &&
-            matchesResolvedPortId(link.from.portId, fromPortId) &&
-            link.to.scope === toEndpoint.scope &&
-            link.to.nodeId === toEndpoint.nodeId &&
-            matchesResolvedPortId(link.to.portId, toPortId)
-        );
-        if (existingLink) {
-          resolvedLinkIds.push(existingLink.id);
+        const linkId = createChemLeafLinkId(sourceNode.refNodeId, targetNode.refNodeId);
+        if (indexes.leafLinkById.has(linkId)) {
+          resolvedLinkIds.push(linkId);
           continue;
         }
 
-        const nextLinkId = `link-${sourceNode.id}-${targetNode.id}-${timestamp}-${nextConnections.length}`;
-        const nextConnection: AgentIR['connections'][number] = {
-          id: nextLinkId,
-          from: fromEndpoint,
-          to: toEndpoint,
-          synapseModelId: '',
-          parameterOverrides: {
-            ...DEFAULT_CONNECTION_PARAMETER_OVERRIDES,
-          },
-        };
-        nextConnections.push(nextConnection);
-        resolvedLinkIds.push(nextLinkId);
+        resolvedLinkIds.push(linkId);
+        pendingLinks.push({ sourceId: sourceNode.refNodeId, targetId: targetNode.refNodeId });
       }
 
-      if (nextConnections.length === 0) {
+      if (pendingLinks.length === 0) {
         if (resolvedLinkIds.length > 0) {
           sessionEffects.scheduleFocusLink(resolvedLinkIds.at(-1) ?? null);
         }
         return;
       }
 
-      const committed = commitAgentChange((current) => {
-        if (!resolvedSynapseModelId) {
-          resolvedSynapseModelId = resolveDefaultSynapseModelId(current);
-        }
-        if (!resolvedSynapseModelId || !hasSynapseModelId(current, resolvedSynapseModelId)) {
-          return current;
-        }
+      const committed = commitDocumentChange((current) => {
+        let next = current;
+        for (const { sourceId, targetId } of pendingLinks) {
+          const sourceIndex = next.nodes.findIndex((node) => node.id === sourceId);
+          const targetIndex = next.nodes.findIndex((node) => node.id === targetId);
+          if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) {
+            continue;
+          }
 
-        return {
-          ...current,
-          connections: [
-            ...current.connections,
-            ...nextConnections.map((connection) => ({
-              ...connection,
-              synapseModelId: resolvedSynapseModelId as string,
-            })),
-          ],
-        };
+          next = withChemEntry(next, sourceIndex, targetIndex, DEFAULT_LINK_WEIGHT);
+        }
+        return next;
       }, GRAPH_SEMANTIC_CHANGE);
 
-      if (!committed || resolvedLinkIds.length === 0) {
+      if (!committed) {
         return;
       }
 
       sessionEffects.scheduleFocusLink(resolvedLinkIds.at(-1) ?? null);
     },
     [
-      commitAgentChange,
+      commitDocumentChange,
       currentScope,
       graphStructureEditable,
-      indexes.linkById,
+      indexes.leafLinkById,
       indexes.nodeById,
       localLeafIds,
       sessionEffects.scheduleFocusLink,
@@ -620,15 +499,15 @@ export const useGraphEditorCommands = ({
         return;
       }
 
-      const committed = commitAgentChange((current) => {
-        let nextAgent = current;
+      const committed = commitDocumentChange((current) => {
+        let next = current;
         for (const [nodeId, position] of Object.entries(positionsToCommit)) {
-          nextAgent = updateAgentLayoutNodeState(nextAgent, nodeId, (layoutNode) => ({
+          next = updateDocumentLayoutNodeState(next, nodeId, (layoutNode) => ({
             ...layoutNode,
             position,
           }));
         }
-        return nextAgent;
+        return next;
       }, GRAPH_LAYOUT_ONLY_CHANGE);
 
       if (!committed) {
@@ -637,7 +516,7 @@ export const useGraphEditorCommands = ({
 
       setDraftNodePositions({});
     },
-    [commitAgentChange, draftNodePositions, graphStructureEditable, setDraftNodePositions]
+    [commitDocumentChange, draftNodePositions, graphStructureEditable, setDraftNodePositions]
   );
 
   const discardNodeDraftPositions = useCallback(() => {
@@ -687,13 +566,14 @@ export const useGraphEditorCommands = ({
       if (!graphStructureEditable) {
         return;
       }
-      const committed = commitAgentChange(
-        (current) => ({
-          ...current,
-          connections: current.connections.filter((link) => link.id !== removableLinkId),
-        }),
-        GRAPH_SEMANTIC_CHANGE
-      );
+      const committed = commitDocumentChange((current) => {
+        const leafLink = indexes.leafLinkById.get(removableLinkId);
+        if (!leafLink) {
+          return current;
+        }
+
+        return removeLeafLinkFromDocument(current, leafLink);
+      }, GRAPH_SEMANTIC_CHANGE);
 
       if (!committed) {
         return;
@@ -723,102 +603,38 @@ export const useGraphEditorCommands = ({
     const selectedNodeRecords = selectedViewNodes
       .map((node) => indexes.nodeById.get(node.refNodeId))
       .filter((node): node is AgentGraphViewNodeRecord => node != null);
-    const removableSignalNodes = selectedNodeRecords.filter(
-      (node): node is AgentSignalNodeRecord => node.kind === 'signal' && node.endpoint != null
+    const selectedGroupIds = collectSelectedGroupIds(selectedNodeRecords).filter(
+      (groupId) => groupId !== indexes.rootGroup?.id
     );
-    const removableLeafNodeIds = collectLeafRecordIds(
-      selectedNodeRecords,
-      indexes
-    );
-    const removableContainerIds = collectRemovableContainerIds(
-      indexes.containerById,
-      collectSelectedContainerIds(selectedNodeRecords)
-    );
-    const committed = commitAgentChange((current) => {
-      const containersById = new Map(current.brain.containers.map((container) => [container.id, container]));
-      const expandedRemovableContainerIds = collectRemovableContainerIds(containersById, [...removableContainerIds]);
-      const expandedRemovableNeuronIds = new Set([
-        ...removableLeafNodeIds,
-        ...collectNeuronIdsInContainers(containersById, expandedRemovableContainerIds),
-      ]);
-      const expandedRemovableSignalIds = collectSignalIdsInContainers(containersById, expandedRemovableContainerIds);
-      const nextLayout: AgentIR['layout'] = current.layout
-        ? {
-            ...current.layout,
-            nodes: Object.fromEntries(
-              Object.entries(current.layout.nodes).filter(
-                ([nodeId]) =>
-                  !expandedRemovableNeuronIds.has(nodeId) &&
-                  !expandedRemovableSignalIds.has(nodeId) &&
-                  !expandedRemovableContainerIds.has(nodeId) &&
-                  !removableNodeIds.has(nodeId)
-              )
-            ),
-          }
-        : current.layout;
-      const nextBody = mutateBodyIR(
-        current.body,
-        removableSignalNodes.flatMap<BodyIRMutationAction>((node) => {
-          const endpointId = node.endpoint.endpointId;
-          if (!endpointId) {
-            return [
-              {
-                type: 'mapping.remove-for-node' as const,
-                scope: node.endpoint.scope === 'bodyInput' ? 'input' as const : 'output' as const,
-                nodeId: node.refNodeId,
-              },
-            ];
-          }
+    const committed = commitDocumentChange((current) => {
+      const groupById = new Map(current.groups.map((group) => [group.id, group]));
+      const expandedRemovableGroupIds = collectRemovableGroupIds(groupById, [...selectedGroupIds]);
+      // 根组永不下删；嵌套子组随选中一起删除。
+      expandedRemovableGroupIds.delete(current.rootGroupId);
+      const nodesUnderGroups = collectNodeIdsUnderGroups(groupById, expandedRemovableGroupIds);
+      const doomedNodeIds = new Set([...removableNodeIds, ...nodesUnderGroups]);
 
-          if (node.endpoint.scope === 'bodyInput') {
-            return [
-              {
-                type: 'input-endpoint.remove' as const,
-                endpointId,
-                pruneMappings: true,
-              },
-            ];
-          }
-
-          return [
-            {
-              type: 'output-endpoint.remove' as const,
-              endpointId,
-              pruneMappings: true,
-            },
-          ];
-        })
-      ).body;
-
-      return {
-        ...current,
-        body: nextBody,
-        brain: {
-          ...current.brain,
-          neurons: current.brain.neurons.filter((neuron) => !expandedRemovableNeuronIds.has(neuron.id)),
-          containers: current.brain.containers
-            .filter((container) => !expandedRemovableContainerIds.has(container.id))
-            .map((container) => ({
-              ...container,
-              children: container.children.filter(
-                (child) =>
-                  !expandedRemovableNeuronIds.has(child.nodeId) &&
-                  !expandedRemovableSignalIds.has(child.nodeId) &&
-                  !expandedRemovableContainerIds.has(child.nodeId)
-              ),
+      const removal = removeMatrixNodes(current, [...doomedNodeIds]);
+      let next = removal.document;
+      if (expandedRemovableGroupIds.size > 0) {
+        next = {
+          ...next,
+          groups: next.groups
+            .filter((group) => !expandedRemovableGroupIds.has(group.id))
+            .map((group) => ({
+              ...group,
+              children: group.children.filter((child) => !expandedRemovableGroupIds.has(child.nodeId)),
             })),
-        },
-        connections: current.connections.filter(
-          (link) =>
-            !expandedRemovableNeuronIds.has(link.from.nodeId) &&
-            !expandedRemovableNeuronIds.has(link.to.nodeId) &&
-            !expandedRemovableSignalIds.has(link.from.nodeId) &&
-            !expandedRemovableSignalIds.has(link.to.nodeId) &&
-            !removableNodeIds.has(link.from.nodeId) &&
-            !removableNodeIds.has(link.to.nodeId)
-        ),
-        layout: nextLayout,
-      };
+          layout: next.layout
+            ? {
+                nodes: Object.fromEntries(
+                  Object.entries(next.layout.nodes).filter(([nodeId]) => !expandedRemovableGroupIds.has(nodeId))
+                ),
+              }
+            : next.layout,
+        };
+      }
+      return next;
     }, GRAPH_SEMANTIC_CHANGE);
 
     if (!committed) {
@@ -828,14 +644,15 @@ export const useGraphEditorCommands = ({
     sessionEffects.clearSelection();
     sessionEffects.dismissDetailModalIf((detail) => detail.type === 'node' && removableNodeIds.has(detail.id));
   }, [
-    commitAgentChange,
+    commitDocumentChange,
+    graphStructureEditable,
+    indexes.leafLinkById,
+    indexes.nodeById,
+    indexes.rootGroup?.id,
+    links,
+    selectionState,
     sessionEffects.clearSelection,
     sessionEffects.dismissDetailModalIf,
-    graphStructureEditable,
-    indexes.nodeById,
-    links,
-    navigationPath,
-    selectionState,
     viewNodeByViewId,
   ]);
 
@@ -848,50 +665,32 @@ export const useGraphEditorCommands = ({
       const siblingIndex = currentChildren.filter((child) => child.kind === 'neuron').length + 1;
       const storedPosition = toStoredPosition({ x, y }, currentScope);
       let createdNeuronId: string | null = null;
-      let resolvedNeuronModelId: string | null = null;
-      setAgent((current) => {
-        if (!isCurrentBrainStructurallyEditable(current)) {
+      setDocument((current) => {
+        if (!isCurrentDocumentStructurallyEditable(current)) {
           return current;
         }
 
-        const currentContainerId = resolveCurrentBrainContainerId(current, navigationPath);
-        if (!currentContainerId) {
-          return current;
-        }
-        if (!resolvedNeuronModelId) {
-          resolvedNeuronModelId = resolveDefaultNeuronModelId(current);
-        }
-        if (!resolvedNeuronModelId || !hasNeuronModelId(current, resolvedNeuronModelId)) {
+        const currentGroupId = resolveCurrentDocumentGroupId(current, navigationPath);
+        if (!currentGroupId) {
           return current;
         }
 
-        const nextNeuronId = `neuron-${getNextNumericId(getAllBrainNodeIds(current), 'neuron-')}`;
-        createdNeuronId = nextNeuronId;
-        return updateAgentLayoutNodeState(
-          {
-            ...current,
-            brain: {
-              ...current.brain,
-              neurons: [
-                ...current.brain.neurons,
-                {
-                  id: nextNeuronId,
-                  label: `神经元${siblingIndex}`,
-                  neuronModelId: resolvedNeuronModelId,
-                  parameterOverrides: {
-                    ...DEFAULT_NEURON_PARAMETER_OVERRIDES,
-                  },
-                  initialState: {
-                    v: -65,
-                  },
-                },
-              ],
-              containers: updateBrainContainerById(current.brain.containers, currentContainerId, (container) => ({
-                ...container,
-                children: [...container.children, { scope: 'brain', nodeId: nextNeuronId }],
-              })),
-            },
+        const nextNeuronId = `neuron-${getNextNumericId(getAllDocumentNodeIds(current), 'neuron-')}`;
+        const nextNeuron: MatrixNeuronSpec = {
+          id: nextNeuronId,
+          kind: 'neuron',
+          label: `神经元${siblingIndex}`,
+          params: { ...DEFAULT_NEURON_PARAMS },
+          initialState: {
+            v: -65,
           },
+        };
+        createdNeuronId = nextNeuronId;
+        return updateDocumentLayoutNodeState(
+          appendChildToGroup(appendMatrixNode(current, nextNeuron), currentGroupId, {
+            scope: 'neuron',
+            nodeId: nextNeuronId,
+          }),
           nextNeuronId,
           (layoutNode) => ({
             ...layoutNode,
@@ -905,7 +704,7 @@ export const useGraphEditorCommands = ({
       sessionEffects.scheduleFocusNode(createdNeuronId);
       return createdNeuronId;
     },
-    [currentChildren, currentContainerKind, currentScope, graphStructureEditable, navigationPath, sessionEffects.scheduleFocusNode, setAgent]
+    [currentChildren, currentContainerKind, currentScope, graphStructureEditable, navigationPath, sessionEffects.scheduleFocusNode, setDocument]
   );
 
   const addNeuronGroupAt = useCallback(
@@ -918,28 +717,24 @@ export const useGraphEditorCommands = ({
       const storedPosition = toStoredPosition({ x, y }, currentScope);
       let createdGroupId: string | null = null;
 
-      setAgent((current) => {
-        if (!isCurrentBrainStructurallyEditable(current)) {
+      setDocument((current) => {
+        if (!isCurrentDocumentStructurallyEditable(current)) {
           return current;
         }
 
-        const currentContainerId = resolveCurrentBrainContainerId(current, navigationPath);
-        if (!currentContainerId) {
+        const currentGroupId = resolveCurrentDocumentGroupId(current, navigationPath);
+        if (!currentGroupId) {
           return current;
         }
 
-        const nextGroupId = `group-${getNextNumericId(getAllBrainNodeIds(current), 'group-')}`;
+        const nextGroupId = `group-${getNextNumericId(getAllDocumentNodeIds(current), 'group-')}`;
         createdGroupId = nextGroupId;
-        return updateAgentLayoutNodeState(
-          {
-            ...current,
-            brain: {
-              ...current.brain,
-              containers: [
-                ...updateBrainContainerById(current.brain.containers, currentContainerId, (container) => ({
-                  ...container,
-                  children: [...container.children, { scope: 'container', nodeId: nextGroupId }],
-                })),
+        return updateDocumentLayoutNodeState(
+          appendChildToGroup(
+            {
+              ...current,
+              groups: [
+                ...current.groups,
                 {
                   id: nextGroupId,
                   label: `神经元组${groupIndex}`,
@@ -947,7 +742,9 @@ export const useGraphEditorCommands = ({
                 },
               ],
             },
-          },
+            currentGroupId,
+            { scope: 'group', nodeId: nextGroupId }
+          ),
           nextGroupId,
           (layoutNode) => ({
             ...layoutNode,
@@ -961,7 +758,7 @@ export const useGraphEditorCommands = ({
       sessionEffects.scheduleFocusNode(createdGroupId);
       return createdGroupId;
     },
-    [currentChildren, currentContainerKind, currentScope, graphStructureEditable, navigationPath, sessionEffects.scheduleFocusNode, setAgent]
+    [currentChildren, currentContainerKind, currentScope, graphStructureEditable, navigationPath, sessionEffects.scheduleFocusNode, setDocument]
   );
 
   const createNeuronAndConnectAt = useCallback(
@@ -1004,10 +801,7 @@ export const useGraphEditorCommands = ({
       };
 
       const uniqueSourceNodeIds = uniqueIds(sourceNodeIds);
-      const nextConnections: AgentIR['connections'] = [];
-      const resolvedLinkIds: string[] = [];
-      const attemptedEndpoints = new Set<string>();
-      const timestamp = Date.now();
+      const incomingSourceIds: string[] = [];
 
       for (const sourceNodeId of uniqueSourceNodeIds) {
         const sourceViewNode = viewNodeByViewId.get(sourceNodeId);
@@ -1016,7 +810,7 @@ export const useGraphEditorCommands = ({
         }
 
         const sourceNode = indexes.nodeById.get(sourceViewNode.refNodeId);
-        if (!isAgentLeafNodeRecord(sourceNode)) {
+        if (!isDocumentLeafNodeRecord(sourceNode)) {
           continue;
         }
 
@@ -1031,83 +825,60 @@ export const useGraphEditorCommands = ({
           continue;
         }
 
-        const fromPortId = getLeafPortId(sourceNode, 'output');
-        const toPortId = NEURON_INPUT_PORT_ID;
-        const endpointKey = `${sourceNode.id}:${fromPortId}->${nextNeuronId}:${toPortId}`;
-        if (attemptedEndpoints.has(endpointKey)) {
-          continue;
-        }
-
-        attemptedEndpoints.add(endpointKey);
-        const nextLinkId = `link-${sourceNode.id}-${nextNeuronId}-${timestamp}-${nextConnections.length}`;
-        nextConnections.push({
-          id: nextLinkId,
-          from: toAgentEndpoint(sourceNode, 'output'),
-          to: {
-            scope: 'brain',
-            nodeId: nextNeuronId,
-            portId: toPortId,
-          },
-          synapseModelId: '',
-          parameterOverrides: {
-            ...DEFAULT_CONNECTION_PARAMETER_OVERRIDES,
-          },
-        });
-        resolvedLinkIds.push(nextLinkId);
+        incomingSourceIds.push(sourceNode.refNodeId);
       }
 
-      if (nextConnections.length === 0) {
+      if (incomingSourceIds.length === 0) {
         return;
       }
 
       let createdNeuronId: string | null = null;
       let createdLinkId: string | null = null;
-      setAgent((current) => {
-        if (!isCurrentBrainStructurallyEditable(current)) {
+      setDocument((current) => {
+        if (!isCurrentDocumentStructurallyEditable(current)) {
           return current;
         }
 
-        const currentContainerId = resolveCurrentBrainContainerId(current, navigationPath);
-        if (!currentContainerId) {
+        const currentGroupId = resolveCurrentDocumentGroupId(current, navigationPath);
+        if (!currentGroupId) {
           return current;
         }
 
-        const resolvedNeuronId = `neuron-${getNextNumericId(getAllBrainNodeIds(current), 'neuron-')}`;
-        const resolvedConnections = nextConnections.map((connection, index) => ({
-          ...connection,
-          id: `link-${connection.from.nodeId}-${resolvedNeuronId}-${timestamp}-${index}`,
-          to: {
-            ...connection.to,
-            nodeId: resolvedNeuronId,
+        const resolvedNeuronId = `neuron-${getNextNumericId(getAllDocumentNodeIds(current), 'neuron-')}`;
+        const result = tryCreateNeuronAndConnectInGroup(current, {
+          parentGroupId: currentGroupId,
+          neuron: {
+            id: resolvedNeuronId,
+            kind: 'neuron',
+            label: `神经元${siblingIndex}`,
+            params: { ...DEFAULT_NEURON_PARAMS },
+            initialState: {
+              v: -65,
+            },
           },
-        }));
-        const result = tryCreateNeuronAndConnectInContainer(current, {
-          parentContainerId: currentContainerId,
-          nextNeuronId: resolvedNeuronId,
-          nextNeuronLabel: `神经元${siblingIndex}`,
-          nextNeuronPosition: toStoredPosition({ x, y }, currentScope),
-          connections: resolvedConnections,
-          neuronModelId: resolveDefaultNeuronModelId(current) ?? undefined,
-          neuronParameterOverrides: {
-            ...DEFAULT_NEURON_PARAMETER_OVERRIDES,
-          },
-          neuronInitialState: {
-            v: -65,
-          },
+          position: toStoredPosition({ x, y }, currentScope),
+          links: incomingSourceIds.map((sourceId) => ({
+            kind: 'chem' as const,
+            direction: 'incoming' as const,
+            peerNodeId: sourceId,
+            weight: DEFAULT_LINK_WEIGHT,
+          })),
         });
         if (!isAcceptedGraphEdit(result)) {
           return current;
         }
 
         createdNeuronId = resolvedNeuronId;
-        createdLinkId = resolvedConnections.at(-1)?.id ?? null;
-        return result.agent;
+        createdLinkId = incomingSourceIds.length > 0
+          ? createChemLeafLinkId(incomingSourceIds.at(-1)!, resolvedNeuronId)
+          : null;
+        return result.document;
       }, GRAPH_SEMANTIC_CHANGE);
       if (!createdNeuronId) {
         return;
       }
       sessionEffects.scheduleFocusNode(createdNeuronId);
-      sessionEffects.scheduleFocusLink(createdLinkId ?? resolvedLinkIds.at(-1) ?? null);
+      sessionEffects.scheduleFocusLink(createdLinkId);
     },
     [
       currentChildren,
@@ -1119,7 +890,7 @@ export const useGraphEditorCommands = ({
       navigationPath,
       sessionEffects.scheduleFocusNode,
       sessionEffects.scheduleFocusLink,
-      setAgent,
+      setDocument,
       viewNodeByViewId,
     ]
   );
@@ -1131,47 +902,25 @@ export const useGraphEditorCommands = ({
       }
 
       let createdSignalNodeId: string | null = null;
-      setAgent((current) => {
-        if (!isCurrentBrainStructurallyEditable(current)) {
+      setDocument((current) => {
+        if (!isCurrentDocumentStructurallyEditable(current)) {
           return current;
         }
 
-        const nextIndex = getNextNumericId(getAllSignalNodeIds(current), 'input-signal-');
+        const nextIndex = getNextNumericId(getSignalNodeIds(current), 'input-signal-');
         const nextNodeId = `input-signal-${nextIndex}`;
-        const nextEndpointId = `input-endpoint-${nextIndex}`;
         createdSignalNodeId = nextNodeId;
-        const nextBody = mutateBodyIR(current.body, [
-          {
-            type: 'input-endpoint.upsert',
-            endpoint: {
-              id: nextEndpointId,
-              source: 'vision.R.0',
-              scale: 1,
-            },
-          },
-          {
-            type: 'mapping.upsert',
-            mapping: {
-              id: `mapping-input-${nextNodeId}`,
-              kind: 'input',
-              endpointId: nextEndpointId,
-              nodeId: nextNodeId,
-            },
-          },
-        ]).body;
 
-        return updateAgentLayoutNodeState(
-          {
-            ...current,
-            body: nextBody,
-            brain: {
-              ...current.brain,
-              containers: appendChildToContainer(current.brain.containers, current.brain.rootContainerId, {
-                scope: 'signal',
-                nodeId: nextNodeId,
-              }),
-            },
-          },
+        return updateDocumentLayoutNodeState(
+          appendChildToGroup(
+            appendMatrixNode(current, {
+              id: nextNodeId,
+              kind: 'input',
+              source: 'vision.R.0',
+            }),
+            current.rootGroupId,
+            { scope: 'signal', nodeId: nextNodeId }
+          ),
           nextNodeId,
           (layoutNode) => ({
             ...layoutNode,
@@ -1187,7 +936,7 @@ export const useGraphEditorCommands = ({
       sessionEffects.scheduleFocusNode(createdSignalNodeId);
       return createdSignalNodeId;
     },
-    [currentScope, graphStructureEditable, sessionEffects.scheduleFocusNode, setAgent]
+    [currentScope, graphStructureEditable, sessionEffects.scheduleFocusNode, setDocument]
   );
 
   const addOutputSignalAt = useCallback(
@@ -1197,47 +946,26 @@ export const useGraphEditorCommands = ({
       }
 
       let createdSignalNodeId: string | null = null;
-      setAgent((current) => {
-        if (!isCurrentBrainStructurallyEditable(current)) {
+      setDocument((current) => {
+        if (!isCurrentDocumentStructurallyEditable(current)) {
           return current;
         }
 
-        const nextIndex = getNextNumericId(getAllSignalNodeIds(current), 'output-signal-');
+        const nextIndex = getNextNumericId(getSignalNodeIds(current), 'output-signal-');
         const nextNodeId = `output-signal-${nextIndex}`;
-        const nextEndpointId = `output-endpoint-${nextIndex}`;
         createdSignalNodeId = nextNodeId;
-        const nextBody = mutateBodyIR(current.body, [
-          {
-            type: 'output-endpoint.upsert',
-            endpoint: {
-              id: nextEndpointId,
-              target: 'action.move-forward',
-              decayPerSecond: 4,
-            },
-          },
-          {
-            type: 'mapping.upsert',
-            mapping: {
-              id: `mapping-output-${nextNodeId}`,
-              kind: 'output',
-              endpointId: nextEndpointId,
-              nodeId: nextNodeId,
-            },
-          },
-        ]).body;
 
-        return updateAgentLayoutNodeState(
-          {
-            ...current,
-            body: nextBody,
-            brain: {
-              ...current.brain,
-              containers: appendChildToContainer(current.brain.containers, current.brain.rootContainerId, {
-                scope: 'signal',
-                nodeId: nextNodeId,
-              }),
-            },
-          },
+        return updateDocumentLayoutNodeState(
+          appendChildToGroup(
+            appendMatrixNode(current, {
+              id: nextNodeId,
+              kind: 'output',
+              target: 'action.move-forward',
+              decayPerSecond: DEFAULT_OUTPUT_DECAY_PER_SECOND,
+            }),
+            current.rootGroupId,
+            { scope: 'signal', nodeId: nextNodeId }
+          ),
           nextNodeId,
           (layoutNode) => ({
             ...layoutNode,
@@ -1253,7 +981,7 @@ export const useGraphEditorCommands = ({
       sessionEffects.scheduleFocusNode(createdSignalNodeId);
       return createdSignalNodeId;
     },
-    [currentScope, graphStructureEditable, sessionEffects.scheduleFocusNode, setAgent]
+    [currentScope, graphStructureEditable, sessionEffects.scheduleFocusNode, setDocument]
   );
 
   const aggregateSelectedNodes = useCallback(() => {
@@ -1286,20 +1014,19 @@ export const useGraphEditorCommands = ({
     const minY = Math.min(...selectedViewNodes.map((node) => node.y));
     const groupIndex = currentChildren.filter((child) => child.kind === 'neuron-group').length + 1;
     let createdGroupId: string | null = null;
-    setAgent((current) => {
-      if (!isCurrentBrainStructurallyEditable(current)) {
+    setDocument((current) => {
+      if (!isCurrentDocumentStructurallyEditable(current)) {
         return current;
       }
 
-      const currentContainerId = resolveCurrentBrainContainerId(current, navigationPath);
-      if (!currentContainerId) {
+      const currentGroupId = resolveCurrentDocumentGroupId(current, navigationPath);
+      if (!currentGroupId) {
         return current;
       }
 
-      const nextGroupId = `group-${getNextNumericId(getAllBrainNodeIds(current), 'group-')}`;
-      const currentSignalNodeIds = collectAgentSignalNodeIds(current);
-      const result = tryAggregateAgentNodesIntoGroup(current, {
-        parentContainerId: currentContainerId,
+      const nextGroupId = `group-${getNextNumericId(getAllDocumentNodeIds(current), 'group-')}`;
+      const result = tryAggregateDocumentNodesIntoGroup(current, {
+        parentGroupId: currentGroupId,
         selectedNodeIds: selectedChildren.map((child) => child.refNodeId),
         nextGroupId,
         nextGroupLabel: `神经元组${groupIndex}`,
@@ -1318,14 +1045,13 @@ export const useGraphEditorCommands = ({
             ];
           })
         ),
-        signalNodeIds: currentSignalNodeIds,
       });
       if (!isAcceptedGraphEdit(result)) {
         return current;
       }
 
       createdGroupId = nextGroupId;
-      return result.agent;
+      return result.document;
     }, GRAPH_SEMANTIC_CHANGE);
     if (!createdGroupId) {
       return;
@@ -1341,7 +1067,7 @@ export const useGraphEditorCommands = ({
     resetInteractionTransients,
     sessionEffects.scheduleFocusNode,
     selectionState.nodeIds,
-    setAgent,
+    setDocument,
     viewNodeByViewId,
   ]);
 
@@ -1358,18 +1084,18 @@ export const useGraphEditorCommands = ({
         return;
       }
 
-      const committed = commitAgentChange((current) => {
-        const currentContainerId = resolveCurrentBrainContainerId(current, navigationPath);
-        if (!currentContainerId) {
+      const committed = commitDocumentChange((current) => {
+        const currentGroupId = resolveCurrentDocumentGroupId(current, navigationPath);
+        if (!currentGroupId) {
           return current;
         }
 
-        const result = tryUngroupAgentContainer(current, currentContainerId, targetGroup.refNodeId);
+        const result = tryUngroupDocumentGroup(current, currentGroupId, targetGroup.refNodeId);
         if (!isAcceptedGraphEdit(result)) {
           return current;
         }
 
-        return result.agent;
+        return result.document;
       }, GRAPH_SEMANTIC_CHANGE);
       if (!committed) {
         return;
@@ -1377,7 +1103,7 @@ export const useGraphEditorCommands = ({
       resetInteractionTransients({ clearSelection: true, closeDetailModal: true });
     },
     [
-      commitAgentChange,
+      commitDocumentChange,
       currentChildren,
       currentContainerKind,
       graphStructureEditable,
@@ -1395,13 +1121,13 @@ export const useGraphEditorCommands = ({
 
       const viewNode = viewNodeByViewId.get(nodeId);
       const layoutNodeId = viewNode?.refNodeId ?? nodeId;
-      setAgent(
+      setDocument(
         (current) => {
-          if (!isCurrentBrainStructurallyEditable(current)) {
+          if (!isCurrentDocumentStructurallyEditable(current)) {
             return current;
           }
 
-          return updateAgentLayoutNodeState(current, layoutNodeId, (layoutNode) => ({
+          return updateDocumentLayoutNodeState(current, layoutNodeId, (layoutNode) => ({
             ...layoutNode,
             collapsed: layoutNode.collapsed === false ? true : false,
           }));
@@ -1410,7 +1136,7 @@ export const useGraphEditorCommands = ({
       );
       resetInteractionTransients({ clearSelection: true });
     },
-    [graphStructureEditable, resetInteractionTransients, setAgent, viewNodeByViewId]
+    [graphStructureEditable, resetInteractionTransients, setDocument, viewNodeByViewId]
   );
 
   const moveNodeOutToParent = useCallback(
@@ -1429,16 +1155,16 @@ export const useGraphEditorCommands = ({
         return;
       }
 
-      const sourceContainerId =
+      const sourceGroupId =
         viewNode?.expansionParentId ??
         navigationPath[navigationPath.length - 1] ??
         null;
-      if (!sourceContainerId) {
+      if (!sourceGroupId) {
         return;
       }
 
-      const parentContainerId = indexes.parentContainerIdByNodeId.get(sourceContainerId) ?? null;
-      if (!parentContainerId) {
+      const parentGroupId = indexes.parentGroupIdByNodeId.get(sourceGroupId) ?? null;
+      if (!parentGroupId) {
         return;
       }
 
@@ -1454,18 +1180,18 @@ export const useGraphEditorCommands = ({
             )
           : undefined;
 
-      const committed = commitAgentChange((current) => {
-        const result = tryReparentAgentNode(current, {
+      const committed = commitDocumentChange((current) => {
+        const result = tryReparentDocumentNode(current, {
           nodeId: targetNode.refNodeId,
-          fromContainerId: sourceContainerId,
-          toContainerId: parentContainerId,
+          fromGroupId: sourceGroupId,
+          toGroupId: parentGroupId,
           nextPosition,
         });
         if (!isAcceptedGraphEdit(result)) {
           return current;
         }
 
-        return result.agent;
+        return result.document;
       }, GRAPH_SEMANTIC_CHANGE);
 
       if (!committed) {
@@ -1476,11 +1202,11 @@ export const useGraphEditorCommands = ({
       sessionEffects.scheduleFocusNode(targetNode.refNodeId);
     },
     [
-      commitAgentChange,
+      commitDocumentChange,
       currentChildren,
       currentContainerKind,
       graphStructureEditable,
-      indexes.parentContainerIdByNodeId,
+      indexes.parentGroupIdByNodeId,
       navigationPath,
       resetInteractionTransients,
       sessionEffects,
@@ -1501,9 +1227,9 @@ export const useGraphEditorCommands = ({
         return;
       }
 
-      const currentContainerId = navigationPath[navigationPath.length - 1] ?? null;
-      const resolvedCurrentContainerId = currentContainerId ?? indexes.structuralPreflight.rootContainer?.id ?? null;
-      if (!resolvedCurrentContainerId) {
+      const currentGroupId = navigationPath[navigationPath.length - 1] ?? null;
+      const resolvedCurrentGroupId = currentGroupId ?? indexes.rootGroup?.id ?? null;
+      if (!resolvedCurrentGroupId) {
         return;
       }
 
@@ -1527,8 +1253,8 @@ export const useGraphEditorCommands = ({
       }
 
       let committedAny = false;
-      commitAgentChange((current) => {
-        let nextAgent = current;
+      commitDocumentChange((current) => {
+        let next = current;
         for (const selectedRefNodeId of selectedRefNodeIds) {
           const selectedViewNode = viewNodeByRefNodeId.get(selectedRefNodeId) ?? null;
           const nextPosition =
@@ -1538,21 +1264,20 @@ export const useGraphEditorCommands = ({
                   y: Math.max(0, Math.round(selectedViewNode.y - targetGroupView.y)),
                 }
               : undefined;
-          const result = tryReparentAgentNode(nextAgent, {
+          const result = tryReparentDocumentNode(next, {
             nodeId: selectedRefNodeId,
-            fromContainerId: resolvedCurrentContainerId,
-            toContainerId: targetGroup.refNodeId,
+            fromGroupId: resolvedCurrentGroupId,
+            toGroupId: targetGroup.refNodeId,
             nextPosition,
-            signalNodeIds: collectAgentSignalNodeIds(nextAgent),
           });
           if (!isAcceptedGraphEdit(result)) {
             return current;
           }
-          nextAgent = result.agent;
+          next = result.document;
           committedAny = true;
         }
 
-        return nextAgent;
+        return next;
       }, GRAPH_SEMANTIC_CHANGE);
 
       if (!committedAny) {
@@ -1563,7 +1288,7 @@ export const useGraphEditorCommands = ({
       sessionEffects.scheduleFocusNode(targetGroup.refNodeId);
     },
     [
-      commitAgentChange,
+      commitDocumentChange,
       currentChildren,
       currentContainerKind,
       graphStructureEditable,

@@ -1,4 +1,4 @@
-import type { AgentIR, AgentMetadata, WorldRegistry } from '../domain/brain';
+import type { AgentMetadata, MatrixAgentDocument, WorldRegistry } from '../domain/brain';
 import {
   createBrainLibraryItemFromAgent,
   isValidBrainLibraryAgentPayload,
@@ -6,9 +6,9 @@ import {
 } from './brainLibraryRecord';
 
 export interface BrainLibraryExchangeDocument {
-  version: 2;
-  kind: 'neuralsoup-agent';
-  agent: AgentIR;
+  version: 3;
+  kind: 'neuralsoup-matrix-agent';
+  agent: MatrixAgentDocument;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -20,8 +20,8 @@ const hasOnlyKeys = (value: Record<string, unknown>, allowedKeys: readonly strin
 export const isBrainLibraryExchangeDocument = (value: unknown): value is BrainLibraryExchangeDocument =>
   isObject(value) &&
   hasOnlyKeys(value, ['version', 'kind', 'agent']) &&
-  value.version === 2 &&
-  value.kind === 'neuralsoup-agent' &&
+  value.version === 3 &&
+  value.kind === 'neuralsoup-matrix-agent' &&
   isObject((value as { agent?: unknown }).agent);
 
 export const isBrainLibraryExchangeDocumentWithRegistry = (
@@ -35,14 +35,14 @@ export const encodeBrainLibraryRecordForExchange = (
   record: BrainLibraryRecord
 ): BrainLibraryExchangeDocument => {
   return {
-    version: 2,
-    kind: 'neuralsoup-agent',
+    version: 3,
+    kind: 'neuralsoup-matrix-agent',
     agent: record.agent,
   };
 };
 
 const createImportedRecord = (
-  agent: AgentIR,
+  agent: MatrixAgentDocument,
   worldRegistry: WorldRegistry,
   options?: {
     name?: string;

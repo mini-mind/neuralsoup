@@ -1,15 +1,12 @@
 import { useMemo } from 'react';
-import {
-  type AgentIRSummary,
-  type AgentIR,
-} from '../../../domain/brain';
+import type { MatrixAgentDocument, MatrixAgentSummary } from '../../../domain/brain';
 import type { AgentDraftStatus, AgentRuntimeActivitySnapshot, AgentRuntimeStatus } from '../../../types/agentRuntime';
 import type { GraphCanvasViewport } from '../../hooks/useSNNTopologyState';
 
 interface UseGraphTopologyDiagnosticsModelOptions {
-  agent: AgentIR;
+  document: MatrixAgentDocument;
   visionCells: number;
-  installedSummary: AgentIRSummary;
+  installedSummary: MatrixAgentSummary;
   runtimeStatus: AgentRuntimeStatus;
   draftStatus: AgentDraftStatus;
   runtimeActivity: AgentRuntimeActivitySnapshot;
@@ -26,9 +23,9 @@ interface UseGraphTopologyDiagnosticsModelOptions {
 }
 
 export const useGraphTopologyDiagnosticsModel = ({
-  agent,
+  document: _document,
   visionCells,
-  installedSummary,
+  installedSummary: _installedSummary,
   runtimeStatus,
   draftStatus,
   runtimeActivity,
@@ -43,8 +40,8 @@ export const useGraphTopologyDiagnosticsModel = ({
   canvasViewport,
   canvasScale,
 }: UseGraphTopologyDiagnosticsModelOptions) => {
-  void agent;
-  void installedSummary;
+  void _document;
+  void _installedSummary;
   const canonicalSummary = useMemo(() => draftStatus.summary, [draftStatus.summary]);
   const canonicalValidationCount = useMemo(() => draftStatus.issues.length, [draftStatus.issues.length]);
 

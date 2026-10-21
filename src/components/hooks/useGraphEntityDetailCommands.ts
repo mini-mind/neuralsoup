@@ -1,64 +1,94 @@
 import { useCallback } from 'react';
-import { collectAgentSignalNodeIds, mutateBodyIR, type AgentIR } from '../../domain/brain';
-import { preflightBrainStructure } from '../../domain/brain';
+import type { MatrixAgentDocument } from '../../domain/brain';
+import {
+  collectMatrixDocumentIssues,
+  isInputNode,
+  isOutputNode,
+  withChemEntry,
+  withGapPair,
+} from '../../domain/brain';
+import type { IzhikevichNeuronParameters } from '../../domain/brain/shared';
+import type { MatrixLeafLinkRef } from '../editor/graph/agentGraphViewModel';
 import type { GraphLinkUpdatePayload, GraphNodeUpdatePayload } from '../editor/graph/graphNodeUpdate';
 import { GRAPH_SEMANTIC_CHANGE } from './graphDocumentChangePolicy';
 import type { GraphDocumentChangeOptions } from './useSNNTopologyState';
 
-const DEFAULT_NEURON_PARAMETER_OVERRIDES = {
-  a: 0.02,
-  b: 0.2,
-  c: -65,
-  d: 8,
-  threshold: 30,
-} as const;
-
-const KNOWN_NEURON_PARAM_KEYS: Array<keyof typeof DEFAULT_NEURON_PARAMETER_OVERRIDES> = [
-  'a',
-  'b',
-  'c',
-  'd',
-  'threshold',
-];
-
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 
-const toNumericRecord = (value: unknown): Record<string, number> => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return {};
-  }
-
-  const record = value as Record<string, unknown>;
-  const numericRecord: Record<string, number> = {};
-  for (const [key, candidate] of Object.entries(record)) {
-    if (isFiniteNumber(candidate)) {
-      numericRecord[key] = candidate;
-    }
-  }
-  return numericRecord;
-};
-
-const hasNeuronModelId = (agent: AgentIR, modelId: string): boolean =>
-  (agent.brain.neuronModels ?? []).some((model) => model.id === modelId);
-
-const hasSynapseModelId = (agent: AgentIR, modelId: string): boolean =>
-  (agent.brain.synapseModels ?? []).some((model) => model.id === modelId);
-
-const resolveNeuronModelById = (agent: AgentIR, modelId: string) =>
-  (agent.brain.neuronModels ?? []).find((model) => model.id === modelId) ?? null;
-
-const isCurrentBrainStructurallyEditable = (agent: AgentIR) =>
-  preflightBrainStructure(agent.brain, collectAgentSignalNodeIds(agent)).ok;
+const PARAM_KEYS: Array<keyof IzhikevichNeuronParameters> = ['a', 'b', 'c', 'd', 'threshold'];
 
 interface UseGraphEntityDetailCommandsOptions {
   graphStructureEditable: boolean;
-  setAgent: (updater: (current: AgentIR) => AgentIR, options?: GraphDocumentChangeOptions) => void;
+  setDocument: (
+    updater: (current: MatrixAgentDocument) => MatrixAgentDocument,
+    options?: GraphDocumentChangeOptions
+  ) => void;
+  /** 视图模型提供的 linkId → 矩阵坐标反查表（chem 有向格 / gap 对称对）。 */
+  resolveLeafLink: (linkId: string) => MatrixLeafLinkRef | null;
 }
+
+/** 把信号节点 id 重命名同步到 nodes、分组 children 与布局键（矩阵按位置引用，无需改写）。 */
+const withRenamedNodeId = (
+  document: MatrixAgentDocument,
+  oldNodeId: string,
+  newNodeId: string
+): MatrixAgentDocument => ({
+  ...document,
+  nodes: document.nodes.map((node) => (node.id === oldNodeId ? { ...node, id: newNodeId } : node)),
+  groups: document.groups.map((group) => ({
+    ...group,
+    children: group.children.map((child) =>
+      child.nodeId === oldNodeId ? { ...child, nodeId: newNodeId } : child
+    ),
+  })),
+  layout: document.layout
+    ? {
+        nodes: Object.fromEntries(
+          Object.entries(document.layout.nodes).map(([layoutNodeId, state]) => [
+            layoutNodeId === oldNodeId ? newNodeId : layoutNodeId,
+            state,
+          ])
+        ),
+      }
+    : undefined,
+});
+
+const normalizeInitialState = (
+  initialState: GraphNodeUpdatePayload['initialState']
+): { v: number; u?: number } | undefined => {
+  if (!initialState || !isFiniteNumber(initialState.v)) {
+    return undefined;
+  }
+
+  return {
+    v: initialState.v,
+    ...(isFiniteNumber(initialState.u) ? { u: initialState.u } : {}),
+  };
+};
+
+const normalizeParams = (
+  current: IzhikevichNeuronParameters,
+  patch: GraphNodeUpdatePayload['params']
+): IzhikevichNeuronParameters => {
+  if (!patch) {
+    return current;
+  }
+
+  const next = { ...current };
+  for (const key of PARAM_KEYS) {
+    const value = patch[key];
+    if (isFiniteNumber(value)) {
+      next[key] = value;
+    }
+  }
+  return next;
+};
 
 export const useGraphEntityDetailCommands = ({
   graphStructureEditable,
-  setAgent,
+  setDocument,
+  resolveLeafLink,
 }: UseGraphEntityDetailCommandsOptions) => {
   const updateNodeLabelAndParams = useCallback(
     (nodeId: string, payload: GraphNodeUpdatePayload) => {
@@ -66,252 +96,139 @@ export const useGraphEntityDetailCommands = ({
         return;
       }
 
-      setAgent((current) => {
-        if (!isCurrentBrainStructurallyEditable(current)) {
+      setDocument((current) => {
+        if (collectMatrixDocumentIssues(current).length > 0) {
           return current;
         }
 
-        const targetNeuron = current.brain.neurons.find((neuron) => neuron.id === nodeId) ?? null;
-        const targetContainer = current.brain.containers.find((container) => container.id === nodeId) ?? null;
-        const targetInputEndpoint = current.body.inputEndpoints.find((endpoint) => endpoint.id === nodeId) ?? null;
-        const targetOutputEndpoint = current.body.outputEndpoints.find((endpoint) => endpoint.id === nodeId) ?? null;
-        const requestedNodeKind = payload.nodeKind;
-        const isContainerUpdate = requestedNodeKind === 'neuron-group' || (!requestedNodeKind && targetContainer != null);
-        const isSignalUpdate = requestedNodeKind === 'signal' || (!requestedNodeKind && (targetInputEndpoint != null || targetOutputEndpoint != null));
+        // 分组与节点共用 id 命名空间；分组命中时只改 label。
+        const targetGroup = current.groups.find((group) => group.id === nodeId) ?? null;
+        const nodeIndex = current.nodes.findIndex((node) => node.id === nodeId);
+        if (!targetGroup && nodeIndex < 0) {
+          return current;
+        }
 
-        if (isContainerUpdate) {
-          if (!targetContainer) {
-            return current;
-          }
-
+        if (targetGroup) {
           return {
             ...current,
-            brain: {
-              ...current.brain,
-              containers: current.brain.containers.map((container) =>
-                container.id === nodeId
-                  ? {
-                      ...container,
-                      label: payload.label,
-                    }
-                  : container
-              ),
-            },
+            groups: current.groups.map((group) =>
+              group.id === nodeId ? { ...group, label: payload.label ?? group.label } : group
+            ),
           };
         }
 
-        if (isSignalUpdate) {
-          if (targetInputEndpoint) {
-            const requestedNodeId = payload.label?.trim();
-            const nextNodeId =
-              isNonEmptyString(requestedNodeId) && requestedNodeId !== nodeId ? requestedNodeId : nodeId;
-            const layoutNodeState = current.layout?.nodes[nodeId];
-            const nextBody = mutateBodyIR(current.body, [
-              {
-                type: 'input-endpoint.upsert',
-                endpoint: {
-                  ...targetInputEndpoint,
-                  id: targetInputEndpoint.id,
-                  source: payload.source?.trim() || targetInputEndpoint.source,
-                  scale: payload.scale ?? targetInputEndpoint.scale,
-                },
-              },
-              {
-                type: 'mapping.replace-for-node',
-                scope: 'input',
-                nodeId: nextNodeId,
-                mapping: {
-                  id: `mapping-input-${nextNodeId}`,
-                  kind: 'input',
-                  endpointId: current.body.mappings.find((mapping) => mapping.kind === 'input' && mapping.nodeId === nodeId)?.endpointId ?? targetInputEndpoint.id,
-                  nodeId: nextNodeId,
-                },
-              },
-              ...(nextNodeId !== nodeId
-                ? [
-                    {
-                      type: 'mapping.remove-for-node' as const,
-                      scope: 'input' as const,
-                      nodeId,
-                    },
-                  ]
-                : []),
-            ]).body;
+        const targetNode = current.nodes[nodeIndex]!;
+        const requestedLabel = payload.label?.trim();
+        const candidateNodeId =
+          isNonEmptyString(requestedLabel) && requestedLabel !== nodeId && targetNode.kind !== 'neuron'
+            ? requestedLabel
+            : nodeId;
+        // 重命名的目标 id 不能与现有节点/分组冲突。
+        const nodeIdAvailable =
+          candidateNodeId === nodeId ||
+          (!current.nodes.some((node) => node.id === candidateNodeId) &&
+            !current.groups.some((group) => group.id === candidateNodeId));
+        const requestedNodeId = nodeIdAvailable ? candidateNodeId : nodeId;
 
-            return {
-              ...current,
-              body: nextBody,
-              connections:
-                nextNodeId === nodeId
-                  ? current.connections
-                  : current.connections.map((connection) => ({
-                      ...connection,
-                      from:
-                        connection.from.scope === 'bodyInput' && connection.from.nodeId === nodeId
-                          ? { ...connection.from, nodeId: nextNodeId }
-                          : connection.from,
-                      to:
-                        connection.to.scope === 'bodyInput' && connection.to.nodeId === nodeId
-                          ? { ...connection.to, nodeId: nextNodeId }
-                          : connection.to,
-                    })),
-              ...(nextNodeId === nodeId
-                ? {}
-                : {
-                    layout: {
-                      ...(current.layout ?? {}),
-                      nodes: {
-                        ...Object.fromEntries(
-                          Object.entries(current.layout?.nodes ?? {}).filter(([layoutNodeId]) => layoutNodeId !== nodeId)
-                        ),
-                        ...(layoutNodeState ? { [nextNodeId]: layoutNodeState } : {}),
-                      },
-                    },
-                  }),
-            };
+        if (targetNode.kind === 'input') {
+          // 信号节点的"标签"即节点 id；重命名改写 id 本体，展示名跟随 id。
+          let nextDocument: MatrixAgentDocument = {
+            ...current,
+            nodes: current.nodes.map((node) =>
+              isInputNode(node) && node.id === nodeId
+                ? {
+                    ...node,
+                    source: payload.source?.trim() || node.source,
+                    ...(requestedNodeId !== nodeId ? { label: undefined } : {}),
+                  }
+                : node
+            ),
+          };
+          if (requestedNodeId !== nodeId) {
+            nextDocument = withRenamedNodeId(nextDocument, nodeId, requestedNodeId);
           }
+          return nextDocument;
+        }
 
-          if (targetOutputEndpoint) {
-            const requestedNodeId = payload.label?.trim();
-            const nextNodeId =
-              isNonEmptyString(requestedNodeId) && requestedNodeId !== nodeId ? requestedNodeId : nodeId;
-            const layoutNodeState = current.layout?.nodes[nodeId];
-            const nextBody = mutateBodyIR(current.body, [
-              {
-                type: 'output-endpoint.upsert',
-                endpoint: {
-                  ...targetOutputEndpoint,
-                  id: targetOutputEndpoint.id,
-                  target: payload.target?.trim() || targetOutputEndpoint.target,
-                  decayPerSecond: payload.decayPerSecond ?? targetOutputEndpoint.decayPerSecond,
-                },
-              },
-              {
-                type: 'mapping.replace-for-node',
-                scope: 'output',
-                nodeId: nextNodeId,
-                mapping: {
-                  id: `mapping-output-${nextNodeId}`,
-                  kind: 'output',
-                  endpointId: current.body.mappings.find((mapping) => mapping.kind === 'output' && mapping.nodeId === nodeId)?.endpointId ?? targetOutputEndpoint.id,
-                  nodeId: nextNodeId,
-                },
-              },
-              ...(nextNodeId !== nodeId
-                ? [
-                    {
-                      type: 'mapping.remove-for-node' as const,
-                      scope: 'output' as const,
-                      nodeId,
-                    },
-                  ]
-                : []),
-            ]).body;
-
-            return {
-              ...current,
-              body: nextBody,
-              connections:
-                nextNodeId === nodeId
-                  ? current.connections
-                  : current.connections.map((connection) => ({
-                      ...connection,
-                      from:
-                        connection.from.scope === 'bodyOutput' && connection.from.nodeId === nodeId
-                          ? { ...connection.from, nodeId: nextNodeId }
-                          : connection.from,
-                      to:
-                        connection.to.scope === 'bodyOutput' && connection.to.nodeId === nodeId
-                          ? { ...connection.to, nodeId: nextNodeId }
-                          : connection.to,
-                    })),
-              ...(nextNodeId === nodeId
-                ? {}
-                : {
-                    layout: {
-                      ...(current.layout ?? {}),
-                      nodes: {
-                        ...Object.fromEntries(
-                          Object.entries(current.layout?.nodes ?? {}).filter(([layoutNodeId]) => layoutNodeId !== nodeId)
-                        ),
-                        ...(layoutNodeState ? { [nextNodeId]: layoutNodeState } : {}),
-                      },
-                    },
-                  }),
-            };
+        if (targetNode.kind === 'output') {
+          let nextDocument: MatrixAgentDocument = {
+            ...current,
+            nodes: current.nodes.map((node) =>
+              isOutputNode(node) && node.id === nodeId
+                ? {
+                    ...node,
+                    target: payload.target?.trim() || node.target,
+                    decayPerSecond:
+                      isFiniteNumber(payload.decayPerSecond) && payload.decayPerSecond >= 0
+                        ? payload.decayPerSecond
+                        : node.decayPerSecond,
+                    ...(requestedNodeId !== nodeId ? { label: undefined } : {}),
+                  }
+                : node
+            ),
+          };
+          if (requestedNodeId !== nodeId) {
+            nextDocument = withRenamedNodeId(nextDocument, nodeId, requestedNodeId);
           }
-
-          return current;
+          return nextDocument;
         }
 
-        if (!targetNeuron) {
-          return current;
-        }
-
-        const neuronModelIdProvided = payload.neuronModelId !== undefined;
-        const nextNeuronModelId = payload.neuronModelId?.trim();
-        if (neuronModelIdProvided && !nextNeuronModelId) {
-          return current;
-        }
-        if (nextNeuronModelId && !hasNeuronModelId(current, nextNeuronModelId)) {
-          return current;
-        }
-
-        const nextParameterOverrides = toNumericRecord(payload.parameterOverrides);
-        const parameterOverridesProvided = payload.parameterOverrides !== undefined;
-        const normalizedInitialState =
-          payload.initialState && isFiniteNumber(payload.initialState.v)
-            ? {
-                v: payload.initialState.v,
-                ...(isFiniteNumber(payload.initialState.u) ? { u: payload.initialState.u } : {}),
-              }
-            : undefined;
+        // 神经元：label 展示名 + params 直接改写（不再有 model 目录与 overrides 两层）。
+        const nextParams = normalizeParams(targetNode.params, payload.params);
+        const nextInitialState = normalizeInitialState(payload.initialState);
 
         return {
           ...current,
-          brain: {
-            ...current.brain,
-            neurons: current.brain.neurons.map((neuron) =>
-              neuron.id === nodeId
-                ? {
-                    ...neuron,
-                    ...(() => {
-                      const targetNeuronModelId = nextNeuronModelId ?? neuron.neuronModelId;
-                      const modelParams = resolveNeuronModelById(current, targetNeuronModelId)?.params ?? null;
-                      const effectiveParameterOverrides = parameterOverridesProvided
-                        ? nextParameterOverrides
-                        : toNumericRecord(neuron.parameterOverrides);
-                      const resolvedParameters = modelParams
-                        ? {
-                            ...modelParams,
-                            ...effectiveParameterOverrides,
-                          }
-                        : effectiveParameterOverrides;
-
-                      return {
-                        parameterOverrides: effectiveParameterOverrides,
-                        ...(resolvedParameters
-                          ? {
-                              params: Object.fromEntries(
-                                KNOWN_NEURON_PARAM_KEYS.flatMap((key) =>
-                                  isFiniteNumber(resolvedParameters[key]) ? [[key, resolvedParameters[key]]] : []
-                                )
-                              ),
-                            }
-                          : {}),
-                      };
-                    })(),
-                    label: payload.label,
-                    ...(nextNeuronModelId ? { neuronModelId: nextNeuronModelId } : {}),
-                    ...(normalizedInitialState ? { initialState: normalizedInitialState } : {}),
-                  }
-                : neuron
-            ),
-          },
+          nodes: current.nodes.map((node) =>
+            node.id === nodeId
+              ? {
+                  ...node,
+                  label: payload.label ?? node.label,
+                  params: nextParams,
+                  ...(nextInitialState ? { initialState: nextInitialState } : {}),
+                }
+              : node
+          ),
         };
       }, GRAPH_SEMANTIC_CHANGE);
     },
-    [graphStructureEditable, setAgent]
+    [graphStructureEditable, setDocument]
+  );
+
+  const writeLeafLink = useCallback(
+    (current: MatrixAgentDocument, leafLink: MatrixLeafLinkRef, payload: GraphLinkUpdatePayload): MatrixAgentDocument => {
+      const sourceIndex = current.nodes.findIndex((node) => node.id === leafLink.sourceNodeId);
+      const targetIndex = current.nodes.findIndex((node) => node.id === leafLink.targetNodeId);
+      if (sourceIndex < 0 || targetIndex < 0) {
+        return current;
+      }
+
+      const targetKind = payload.kind ?? leafLink.kind;
+      const weight = isFiniteNumber(payload.weight) ? payload.weight : leafLink.weight;
+
+      if (targetKind === 'gap') {
+        // gap 只允许神经元↔神经元；不合法时保持原样。
+        const sourceNode = current.nodes[sourceIndex]!;
+        const targetNode = current.nodes[targetIndex]!;
+        if (sourceNode.kind !== 'neuron' || targetNode.kind !== 'neuron') {
+          return current;
+        }
+        let next = withChemEntry(current, sourceIndex, targetIndex, 0);
+        next = withGapPair(next, sourceIndex, targetIndex, weight);
+        return next;
+      }
+
+      if (leafLink.kind === 'gap') {
+        // gap→chem 显式切换：清掉对称对再写有向格。
+        let next = withGapPair(current, sourceIndex, targetIndex, 0);
+        next = withChemEntry(next, sourceIndex, targetIndex, weight);
+        return next;
+      }
+
+      // chem→chem 只写单格；同节点对上并存的电突触不受影响。
+      return withChemEntry(current, sourceIndex, targetIndex, weight);
+    },
+    []
   );
 
   const updateLinkWeight = useCallback(
@@ -320,60 +237,22 @@ export const useGraphEntityDetailCommands = ({
         return;
       }
 
-      setAgent((current) => {
-        if (!isCurrentBrainStructurallyEditable(current)) {
+      const payload: GraphLinkUpdatePayload =
+        typeof payloadOrWeight === 'number' ? { weight: payloadOrWeight } : payloadOrWeight;
+      const leafLink = resolveLeafLink(linkId);
+      if (!leafLink) {
+        return;
+      }
+
+      setDocument((current) => {
+        if (collectMatrixDocumentIssues(current).length > 0) {
           return current;
         }
 
-        const hasTargetLink = current.connections.some((link) => link.id === linkId);
-        if (!hasTargetLink) {
-          return current;
-        }
-
-        const payload: GraphLinkUpdatePayload =
-          typeof payloadOrWeight === 'number'
-            ? {
-                parameterOverrides: { weight: payloadOrWeight },
-              }
-            : payloadOrWeight;
-        const synapseModelIdProvided = payload.synapseModelId !== undefined;
-        const requestedSynapseModelId = payload.synapseModelId?.trim();
-        const targetSynapseModelId = requestedSynapseModelId ?? null;
-        if (synapseModelIdProvided && !requestedSynapseModelId) {
-          return current;
-        }
-        if (targetSynapseModelId && !hasSynapseModelId(current, targetSynapseModelId)) {
-          return current;
-        }
-
-        return {
-          ...current,
-          connections: current.connections.map((link) =>
-            link.id !== linkId
-              ? link
-              : (() => {
-                  const activeSynapseModelId = targetSynapseModelId ?? link.synapseModelId?.trim() ?? '';
-                  if (!activeSynapseModelId || !hasSynapseModelId(current, activeSynapseModelId)) {
-                    return link;
-                  }
-
-                  const incomingOverrides = toNumericRecord(payload.parameterOverrides);
-                  const mergedParameterOverrides: Record<string, number> = {
-                    ...toNumericRecord(link.parameterOverrides),
-                    ...incomingOverrides,
-                  };
-
-                  return {
-                    ...link,
-                    synapseModelId: activeSynapseModelId,
-                    parameterOverrides: mergedParameterOverrides,
-                  };
-                })()
-          ),
-        };
+        return writeLeafLink(current, leafLink, payload);
       }, GRAPH_SEMANTIC_CHANGE);
     },
-    [graphStructureEditable, setAgent]
+    [graphStructureEditable, resolveLeafLink, setDocument, writeLeafLink]
   );
 
   const updateAggregateLinks = useCallback(
@@ -383,55 +262,37 @@ export const useGraphEntityDetailCommands = ({
       }
 
       const uniqueLinkIds = [...new Set(linkIds)];
-      setAgent((current) => {
-        if (!isCurrentBrainStructurallyEditable(current)) {
+      const leafLinks = uniqueLinkIds
+        .map((linkId) => resolveLeafLink(linkId))
+        .filter((leafLink): leafLink is MatrixLeafLinkRef => leafLink != null);
+      if (leafLinks.length !== uniqueLinkIds.length) {
+        return;
+      }
+
+      setDocument((current) => {
+        if (collectMatrixDocumentIssues(current).length > 0) {
           return current;
         }
 
-        const existingLinkIds = new Set(current.connections.map((link) => link.id));
-        if (uniqueLinkIds.some((linkId) => !existingLinkIds.has(linkId))) {
-          return current;
+        if (payload.kind === 'gap') {
+          const allEndpointsAreNeurons = leafLinks.every((leafLink) => {
+            const sourceNode = current.nodes.find((node) => node.id === leafLink.sourceNodeId);
+            const targetNode = current.nodes.find((node) => node.id === leafLink.targetNodeId);
+            return sourceNode?.kind === 'neuron' && targetNode?.kind === 'neuron';
+          });
+          if (!allEndpointsAreNeurons) {
+            return current;
+          }
         }
 
-        const synapseModelIdProvided = payload.synapseModelId !== undefined;
-        const requestedSynapseModelId = payload.synapseModelId?.trim();
-        const targetSynapseModelId = requestedSynapseModelId ?? null;
-        if (synapseModelIdProvided && !requestedSynapseModelId) {
-          return current;
+        let next = current;
+        for (const leafLink of leafLinks) {
+          next = writeLeafLink(next, leafLink, payload);
         }
-        if (targetSynapseModelId && !hasSynapseModelId(current, targetSynapseModelId)) {
-          return current;
-        }
-
-        const linkIdSet = new Set(uniqueLinkIds);
-        return {
-          ...current,
-          connections: current.connections.map((link) => {
-            if (!linkIdSet.has(link.id)) {
-              return link;
-            }
-
-            const activeSynapseModelId = targetSynapseModelId ?? link.synapseModelId?.trim() ?? '';
-            if (!activeSynapseModelId || !hasSynapseModelId(current, activeSynapseModelId)) {
-              return link;
-            }
-
-            const incomingOverrides = toNumericRecord(payload.parameterOverrides);
-            const mergedParameterOverrides: Record<string, number> = {
-              ...toNumericRecord(link.parameterOverrides),
-              ...incomingOverrides,
-            };
-
-            return {
-              ...link,
-              synapseModelId: activeSynapseModelId,
-              parameterOverrides: mergedParameterOverrides,
-            };
-          }),
-        };
+        return next;
       }, GRAPH_SEMANTIC_CHANGE);
     },
-    [graphStructureEditable, setAgent]
+    [graphStructureEditable, resolveLeafLink, setDocument, writeLeafLink]
   );
 
   return {

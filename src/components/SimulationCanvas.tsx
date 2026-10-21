@@ -1,6 +1,6 @@
 import React, { useCallback, useRef, useEffect, useState } from 'react';
 import * as PIXI from '../engine/pixi';
-import type { AgentIR } from '../domain/brain';
+import type { MatrixAgentDocument } from '../domain/brain';
 import { SimulationEngine, type SimulationLifecycleState } from '../engine/SimulationEngine';
 import type { HostRuntimeProfile } from '../host';
 import type { SimulationControlMode } from '../domain/world';
@@ -21,7 +21,7 @@ interface SimulationCanvasProps {
   onAgentRuntimeActivityChange: (snapshot: AgentRuntimeActivitySnapshot) => void;
   onAgentRuntimeInstallApplied?: (receipt: RuntimeInstallReceipt, status: AgentRuntimeStatus) => void;
   controlMode: Extract<SimulationControlMode, 'keyboard' | 'snn'>;
-  runtimeInstallRequest: AgentIR;
+  runtimeInstallRequest: MatrixAgentDocument;
   agentParameters: AgentParameters;
   requestedLifecycleState: SimulationLifecycleState;
   resetToken: number;
@@ -40,18 +40,18 @@ const areAgentParametersEqual = (left: AgentParameters, right: AgentParameters):
   );
 };
 
-const createRuntimeInstallRequestKey = (agent: AgentIR): string =>
+const createRuntimeInstallRequestKey = (document: MatrixAgentDocument): string =>
   JSON.stringify({
-    ...agent,
+    ...document,
     metadata: {
-      ...agent.metadata,
+      ...document.metadata,
       updatedAt: '',
     },
   });
 
-const createRuntimeInstallReceipt = (agent: AgentIR): RuntimeInstallReceipt => ({
-  agentId: agent.metadata.id,
-  requestKey: createRuntimeInstallRequestKey(agent),
+const createRuntimeInstallReceipt = (document: MatrixAgentDocument): RuntimeInstallReceipt => ({
+  agentId: document.metadata.id,
+  requestKey: createRuntimeInstallRequestKey(document),
 });
 
 const SimulationCanvas: React.FC<SimulationCanvasProps> = ({
@@ -80,10 +80,10 @@ const SimulationCanvas: React.FC<SimulationCanvasProps> = ({
   const lastAppliedRuntimeRequestKeyRef = useRef<string | null>(null);
 
   const applyRuntimeInstallRequest = useCallback(
-    (engine: SimulationEngine, agent: AgentIR) => {
-      const status = engine.setAgentIR(agent);
+    (engine: SimulationEngine, document: MatrixAgentDocument) => {
+      const status = engine.setAgentDocument(document);
       if (status.state === 'applied') {
-        onAgentRuntimeInstallApplied?.(createRuntimeInstallReceipt(agent), status);
+        onAgentRuntimeInstallApplied?.(createRuntimeInstallReceipt(document), status);
       }
       return status;
     },

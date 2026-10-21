@@ -254,6 +254,19 @@ export const useGraphCanvasAssembly = ({
     [scene.list]
   );
 
+  // 回调对象身份必须稳定：session 控制器的 cancelSession 依赖它，
+  // 否则 isActive=false 时 effect 每次渲染都会重新触发并反复清空草稿位置（渲染风暴）。
+  const sessionCallbacks = useMemo(
+    () => ({
+      ...callbacks,
+      onViewportChange: setCanvasOffset,
+      onSessionChange: setCanvasSession,
+      onDraftNodePositionsUpdate: updateNodePositionsFromSceneDraft,
+      onNodePositionsPersist: persistNodePositionsFromScene,
+    }),
+    [callbacks, persistNodePositionsFromScene, setCanvasOffset, setCanvasSession, updateNodePositionsFromSceneDraft]
+  );
+
   const session = useGraphViewSessionController({
     isActive,
     scopeKey,
@@ -262,13 +275,7 @@ export const useGraphCanvasAssembly = ({
     nodes: orchestratorNodes,
     sceneOrigin: scene.origin,
     viewport: canvasViewport,
-    callbacks: {
-      ...callbacks,
-      onViewportChange: setCanvasOffset,
-      onSessionChange: setCanvasSession,
-      onDraftNodePositionsUpdate: updateNodePositionsFromSceneDraft,
-      onNodePositionsPersist: persistNodePositionsFromScene,
-    },
+    callbacks: sessionCallbacks,
     scale: canvasScale,
     selectedNodeIds,
     capabilities,

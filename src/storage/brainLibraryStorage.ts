@@ -4,12 +4,12 @@ import {
 } from './brainLibraryRecord';
 import type { WorldRegistry } from '../domain/brain';
 
-export const BRAIN_LIBRARY_STORAGE_KEY = 'neuralsoup.brain-library.v1';
-export const BRAIN_LIBRARY_CORRUPT_STORAGE_KEY = 'neuralsoup.brain-library.v1.corrupt';
-export const BRAIN_LIBRARY_STATUS_STORAGE_KEY = 'neuralsoup.brain-library.v1.status';
+export const BRAIN_LIBRARY_STORAGE_KEY = 'neuralsoup.brain-library.v2';
+export const BRAIN_LIBRARY_CORRUPT_STORAGE_KEY = 'neuralsoup.brain-library.v2.corrupt';
+export const BRAIN_LIBRARY_STATUS_STORAGE_KEY = 'neuralsoup.brain-library.v2.status';
 
 interface BrainLibraryStorageEnvelope {
-  storageVersion: 1;
+  storageVersion: 2;
   savedAt: string;
   brains: BrainLibraryRecord[];
 }
@@ -45,7 +45,7 @@ const isBrainLibraryStorageEnvelope = (
 ): value is BrainLibraryStorageEnvelope =>
   isObject(value) &&
   hasOnlyKeys(value, ['storageVersion', 'savedAt', 'brains']) &&
-  value.storageVersion === 1 &&
+  value.storageVersion === 2 &&
   typeof value.savedAt === 'string' &&
   Array.isArray(value.brains) &&
   value.brains.every((brain) => isBrainLibraryStoredRecord(brain, worldRegistry));
@@ -54,12 +54,12 @@ const createStorageEnvelope = (
   brains: BrainLibraryRecord[],
   worldRegistry: WorldRegistry
 ): BrainLibraryStorageEnvelope => ({
-  storageVersion: 1,
+  storageVersion: 2,
   savedAt: new Date().toISOString(),
   brains: brains.map((brain: BrainLibraryRecord) => {
     const brainName = brain.agent.metadata.name;
     if (!isBrainLibraryStoredRecord(brain, worldRegistry)) {
-      throw new Error(`Brain "${brainName}" 无法保存：存储记录仅允许顶层 agent 且必须为 canonical AgentIR。`);
+      throw new Error(`Brain "${brainName}" 无法保存：存储记录仅允许顶层 agent 且必须为 canonical 矩阵式 Agent 文档。`);
     }
 
     return brain;
@@ -136,7 +136,7 @@ export const loadBrainLibraryWithStatus = (worldRegistry: WorldRegistry): BrainL
       brains: [],
       status: {
         state: 'recovered',
-        message: 'Brain Library 存储格式无效（仅支持当前 AgentIR 规范），已隔离并重置为空库。',
+        message: 'Brain Library 存储格式无效（仅支持当前矩阵式 Agent 文档规范），已隔离并重置为空库。',
       },
     };
   } catch {

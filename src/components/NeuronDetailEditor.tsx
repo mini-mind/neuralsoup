@@ -1,13 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import type { BrainNeuronInitialState } from '../domain/brain';
 import type { IzhikevichNeuronParameters } from '../domain/brain/shared';
 
 interface InspectorNeuron {
   id: string;
   label: string;
-  neuronModelId?: string;
-  parameterOverrides: IzhikevichNeuronParameters;
-  initialState?: BrainNeuronInitialState;
+  params: IzhikevichNeuronParameters;
+  initialState?: {
+    v: number;
+    u?: number;
+  };
   readonly?: boolean;
   description?: string;
 }
@@ -35,16 +36,15 @@ const parseCommittedNumber = (rawValue: string): number | null => {
 
 const NeuronDetailEditor: React.FC<NeuronDetailEditorProps> = ({ neuron, onUpdate }) => {
   const [label, setLabel] = useState(neuron.label);
-  const [neuronModelId, setNeuronModelId] = useState(neuron.neuronModelId ?? '');
-  const [parameterOverrides, setParameterOverrides] = useState(neuron.parameterOverrides);
-  const [parameterOverrideInputs, setParameterOverrideInputs] = useState<Record<keyof IzhikevichNeuronParameters, string>>({
-    a: String(neuron.parameterOverrides.a),
-    b: String(neuron.parameterOverrides.b),
-    c: String(neuron.parameterOverrides.c),
-    d: String(neuron.parameterOverrides.d),
-    threshold: String(neuron.parameterOverrides.threshold),
+  const [params, setParams] = useState(neuron.params);
+  const [paramInputs, setParamInputs] = useState<Record<keyof IzhikevichNeuronParameters, string>>({
+    a: String(neuron.params.a),
+    b: String(neuron.params.b),
+    c: String(neuron.params.c),
+    d: String(neuron.params.d),
+    threshold: String(neuron.params.threshold),
   });
-  const [parameterOverrideInvalid, setParameterOverrideInvalid] = useState<Record<keyof IzhikevichNeuronParameters, boolean>>({
+  const [paramInvalid, setParamInvalid] = useState<Record<keyof IzhikevichNeuronParameters, boolean>>({
     a: false,
     b: false,
     c: false,
@@ -63,16 +63,15 @@ const NeuronDetailEditor: React.FC<NeuronDetailEditorProps> = ({ neuron, onUpdat
 
   useEffect(() => {
     setLabel(neuron.label);
-    setNeuronModelId(neuron.neuronModelId ?? '');
-    setParameterOverrides(neuron.parameterOverrides);
-    setParameterOverrideInputs({
-      a: String(neuron.parameterOverrides.a),
-      b: String(neuron.parameterOverrides.b),
-      c: String(neuron.parameterOverrides.c),
-      d: String(neuron.parameterOverrides.d),
-      threshold: String(neuron.parameterOverrides.threshold),
+    setParams(neuron.params);
+    setParamInputs({
+      a: String(neuron.params.a),
+      b: String(neuron.params.b),
+      c: String(neuron.params.c),
+      d: String(neuron.params.d),
+      threshold: String(neuron.params.threshold),
     });
-    setParameterOverrideInvalid({
+    setParamInvalid({
       a: false,
       b: false,
       c: false,
@@ -84,62 +83,54 @@ const NeuronDetailEditor: React.FC<NeuronDetailEditorProps> = ({ neuron, onUpdat
     setInitialStateUInput(neuron.initialState?.u != null ? String(neuron.initialState.u) : '');
     setInitialStateVInvalid(false);
     setInitialStateUInvalid(false);
-  }, [neuron.id, neuron.initialState, neuron.label, neuron.neuronModelId, neuron.parameterOverrides]);
+  }, [neuron.id, neuron.initialState, neuron.label, neuron.params]);
 
   const emitUpdate = ({
     nextLabel = label,
-    nextNeuronModelId = neuronModelId,
-    nextParameterOverrides = parameterOverrides,
+    nextParams = params,
     nextInitialState = initialState,
   }: {
     nextLabel?: string;
-    nextNeuronModelId?: string;
-    nextParameterOverrides?: IzhikevichNeuronParameters;
-    nextInitialState?: BrainNeuronInitialState;
+    nextParams?: IzhikevichNeuronParameters;
+    nextInitialState?: { v: number; u?: number };
   }) => {
     onUpdate({
       ...neuron,
       label: nextLabel,
-      neuronModelId: nextNeuronModelId,
-      parameterOverrides: nextParameterOverrides,
+      params: nextParams,
       initialState: nextInitialState,
     });
   };
 
   const handleParamChange = (paramName: keyof IzhikevichNeuronParameters, rawValue: string) => {
-    setParameterOverrideInputs((current) => ({ ...current, [paramName]: rawValue }));
+    setParamInputs((current) => ({ ...current, [paramName]: rawValue }));
     const nextValue = parseCommittedNumber(rawValue);
     if (nextValue == null) {
-      setParameterOverrideInvalid((current) => ({ ...current, [paramName]: rawValue.trim() !== '' }));
+      setParamInvalid((current) => ({ ...current, [paramName]: rawValue.trim() !== '' }));
       return;
     }
 
-    setParameterOverrideInvalid((current) => ({ ...current, [paramName]: false }));
-    const nextParameterOverrides = { ...parameterOverrides, [paramName]: nextValue };
-    setParameterOverrides(nextParameterOverrides);
-    emitUpdate({ nextParameterOverrides });
+    setParamInvalid((current) => ({ ...current, [paramName]: false }));
+    const nextParams = { ...params, [paramName]: nextValue };
+    setParams(nextParams);
+    emitUpdate({ nextParams });
   };
 
   const handleParamBlur = (paramName: keyof IzhikevichNeuronParameters) => {
-    if (!parameterOverrideInvalid[paramName]) {
+    if (!paramInvalid[paramName]) {
       return;
     }
 
-    setParameterOverrideInputs((current) => ({
+    setParamInputs((current) => ({
       ...current,
-      [paramName]: String(parameterOverrides[paramName]),
+      [paramName]: String(params[paramName]),
     }));
-    setParameterOverrideInvalid((current) => ({ ...current, [paramName]: false }));
+    setParamInvalid((current) => ({ ...current, [paramName]: false }));
   };
 
   const handleLabelChange = (nextLabel: string) => {
     setLabel(nextLabel);
     emitUpdate({ nextLabel });
-  };
-
-  const handleNeuronModelIdChange = (nextNeuronModelId: string) => {
-    setNeuronModelId(nextNeuronModelId);
-    emitUpdate({ nextNeuronModelId });
   };
 
   const handleInitialStateVChange = (rawValue: string) => {
@@ -227,87 +218,73 @@ const NeuronDetailEditor: React.FC<NeuronDetailEditorProps> = ({ neuron, onUpdat
       </div>
 
       <div className="topology-detail-copy">
-        {neuron.description ?? '当前修改的是该 neuron 实例的 model reference 与 parameter overrides，不会修改 neuron model 模板。'}
+        {neuron.description ?? '当前直接编辑该神经元的 Izhikevich 参数（a/b/c/d/threshold），改动写回矩阵文档。'}
       </div>
 
       {!neuron.readonly && (
         <>
-          <div className="topology-detail-section">
-            <label className="topology-detail-label" htmlFor="neuron-model-id-input">
-              neuronModelId（实例 model reference）
-            </label>
-            <input
-              id="neuron-model-id-input"
-              data-testid="neuron-model-id-input"
-              className="topology-detail-input"
-              type="text"
-              value={neuronModelId}
-              onChange={(event) => handleNeuronModelIdChange(event.target.value)}
-            />
-          </div>
-
           <div className="topology-detail-grid">
             <label className="topology-detail-field">
-              <span className="topology-detail-label">override.a</span>
+              <span className="topology-detail-label">param.a</span>
               <input
-                data-testid="neuron-override-a-input"
+                data-testid="neuron-param-a-input"
                 className="topology-detail-input"
                 type="number"
                 step="0.001"
-                value={parameterOverrideInputs.a}
-                aria-invalid={parameterOverrideInvalid.a}
+                value={paramInputs.a}
+                aria-invalid={paramInvalid.a}
                 onChange={(event) => handleParamChange('a', event.target.value)}
                 onBlur={() => handleParamBlur('a')}
               />
             </label>
             <label className="topology-detail-field">
-              <span className="topology-detail-label">override.b</span>
+              <span className="topology-detail-label">param.b</span>
               <input
-                data-testid="neuron-override-b-input"
+                data-testid="neuron-param-b-input"
                 className="topology-detail-input"
                 type="number"
                 step="0.01"
-                value={parameterOverrideInputs.b}
-                aria-invalid={parameterOverrideInvalid.b}
+                value={paramInputs.b}
+                aria-invalid={paramInvalid.b}
                 onChange={(event) => handleParamChange('b', event.target.value)}
                 onBlur={() => handleParamBlur('b')}
               />
             </label>
             <label className="topology-detail-field">
-              <span className="topology-detail-label">override.c</span>
+              <span className="topology-detail-label">param.c</span>
               <input
-                data-testid="neuron-override-c-input"
+                data-testid="neuron-param-c-input"
                 className="topology-detail-input"
                 type="number"
                 step="1"
-                value={parameterOverrideInputs.c}
-                aria-invalid={parameterOverrideInvalid.c}
+                value={paramInputs.c}
+                aria-invalid={paramInvalid.c}
                 onChange={(event) => handleParamChange('c', event.target.value)}
                 onBlur={() => handleParamBlur('c')}
               />
             </label>
             <label className="topology-detail-field">
-              <span className="topology-detail-label">override.d</span>
+              <span className="topology-detail-label">param.d</span>
               <input
-                data-testid="neuron-override-d-input"
+                data-testid="neuron-param-d-input"
                 className="topology-detail-input"
                 type="number"
                 step="0.1"
-                value={parameterOverrideInputs.d}
-                aria-invalid={parameterOverrideInvalid.d}
+                value={paramInputs.d}
+                aria-invalid={paramInvalid.d}
                 onChange={(event) => handleParamChange('d', event.target.value)}
                 onBlur={() => handleParamBlur('d')}
               />
             </label>
             <label className="topology-detail-field">
-              <span className="topology-detail-label">override.threshold</span>
+              <span className="topology-detail-label">param.threshold</span>
               <input
-                data-testid="neuron-override-threshold-input"
+                data-testid="neuron-param-threshold-input"
                 className="topology-detail-input"
                 type="number"
                 step="1"
-                value={parameterOverrideInputs.threshold}
-                aria-invalid={parameterOverrideInvalid.threshold}
+                value={paramInputs.threshold}
+                aria-invalid={paramInvalid.threshold}
                 onChange={(event) => handleParamChange('threshold', event.target.value)}
                 onBlur={() => handleParamBlur('threshold')}
               />
@@ -316,9 +293,9 @@ const NeuronDetailEditor: React.FC<NeuronDetailEditorProps> = ({ neuron, onUpdat
 
           {initialState && (
             <>
-              <div className="topology-detail-copy">Initial state 会写入 AgentIR；留空的 u 由 runtime 推导。</div>
-              {(initialStateVInvalid || initialStateUInvalid || PARAM_KEYS.some((key) => parameterOverrideInvalid[key])) && (
-                <div className="topology-detail-copy">无效数值不会写回 AgentIR；失焦后会恢复到上次有效值。</div>
+              <div className="topology-detail-copy">Initial state 会写回矩阵文档；留空的 u 由 runtime 推导。</div>
+              {(initialStateVInvalid || initialStateUInvalid || PARAM_KEYS.some((key) => paramInvalid[key])) && (
+                <div className="topology-detail-copy">无效数值不会写回文档；失焦后会恢复到上次有效值。</div>
               )}
               <div className="topology-detail-grid">
                 <label className="topology-detail-field">

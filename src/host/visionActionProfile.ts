@@ -1,14 +1,12 @@
 import {
-  reconcileAgentIRVisionCells,
+  reconcileMatrixDocumentVisionCells,
+  type MatrixAgentDocument,
   type WorldRegistry,
 } from '../domain/brain';
 import type {
-  AgentConnection,
-  AgentIR,
-  AgentLayoutIR,
-  AgentMetadata,
-  BodyIR,
-  BrainIR,
+  MatrixGroup,
+  MatrixNeuronSpec,
+  MatrixNode,
 } from '../domain/brain';
 import {
   createDefaultWorldActionOutputAdapter,
@@ -21,7 +19,7 @@ import {
 } from '../domain/world';
 
 const INPUT_CHANNELS = ['R', 'G', 'B'] as const;
-export const HOST_ROOT_CONTAINER_ID = 'root-container';
+export const HOST_ROOT_GROUP_ID = 'root-group';
 export const VISION_ACTION_MOVEMENT_BINDINGS: MovementWorldControlBindings = {
   turnLeft: 'turn-left',
   moveForward: 'move-forward',
@@ -31,17 +29,28 @@ export const VISION_ACTION_MOVEMENT_BINDINGS: MovementWorldControlBindings = {
 export interface HostRuntimeProfile {
   worldRegistry: WorldRegistry;
   movementBindings: MovementWorldControlBindings;
-  createSeedAgentIR: (visionCells: number, name?: string) => AgentIR;
-  reconcileAgentIR: (agent: AgentIR, visionCells: number) => AgentIR;
+  createSeedAgentDocument: (visionCells: number, name?: string) => MatrixAgentDocument;
+  reconcileAgentDocument: (document: MatrixAgentDocument, visionCells: number) => MatrixAgentDocument;
   createInputSignalProvider: () => WorldInputSignalProvider;
   createOutputAdapter: () => WorldActionOutputAdapter;
   createCommandApplier: () => WorldControlCommandApplier;
 }
 
-const DEFAULT_VISION_INPUT_ENDPOINT_ID = 'vision-inputs';
-const DEFAULT_MOTOR_OUTPUT_ENDPOINT_ID = 'motor-outputs';
-const DEFAULT_NEURON_MODEL_ID = 'seed.neuron.izhikevich.v1';
-const DEFAULT_SYNAPSE_MODEL_ID = 'seed.synapse.static-current.v1';
+const DEFAULT_CHEM_PARAMS = {
+  tauRiseMs: 1,
+  tauDecayMs: 5,
+  delayMs: 0,
+  eExc: 0,
+  eInh: -70,
+};
+
+const SEED_NEURON_PARAMS = {
+  a: 0.02,
+  b: 0.2,
+  c: -65,
+  d: 8,
+  threshold: 30,
+};
 
 const toSupportedActionTargets = (bindings: MovementWorldControlBindings): Set<string> =>
   new Set(Object.values(bindings).map((binding) => `action.${binding}`));
@@ -89,188 +98,85 @@ export const createVisionActionWorldRegistry = (
   };
 };
 
-const createAgentMetadata = (
-  name: string,
-  timestamp: string,
-  idSource: string
-): AgentMetadata => ({
+const createSeedMetadata = (name: string, timestamp: string, idSource: string) => ({
   id: idSource,
   name: name.trim() || '未命名 Agent',
   createdAt: timestamp,
   updatedAt: timestamp,
 });
 
-const createDefaultBodyIR = (
-  visionCells: number,
-  movementBindings: MovementWorldControlBindings = VISION_ACTION_MOVEMENT_BINDINGS
-): BodyIR => ({
-  inputEndpoints: Array.from({ length: Math.max(0, Math.floor(visionCells)) }).flatMap((_, cellIndex) =>
+const createSeedNeuron = (id: string, label: string): MatrixNeuronSpec => ({
+  id,
+  kind: 'neuron',
+  label,
+  params: { ...SEED_NEURON_PARAMS },
+  initialState: { v: -65 },
+});
+
+const createSeedInputNodes = (visionCells: number): MatrixNode[] =>
+  Array.from({ length: Math.max(0, Math.floor(visionCells)) }).flatMap((_, cellIndex) =>
     INPUT_CHANNELS.map((channel) => ({
-      id: `${DEFAULT_VISION_INPUT_ENDPOINT_ID}-${channel}-${cellIndex}`,
+      id: `vision-${channel}-${cellIndex}`,
+      kind: 'input' as const,
       source: `vision.${channel}.${cellIndex}`,
-      worldPort: 'vision',
-      scale: 1,
     }))
-  ),
-  outputEndpoints: [
-    movementBindings.turnLeft,
-    movementBindings.moveForward,
-    movementBindings.turnRight,
-  ].map((action) => ({
-    id: `${DEFAULT_MOTOR_OUTPUT_ENDPOINT_ID}-${action}`,
-    target: `action.${action}`,
-    worldPort: 'action',
-    decayPerSecond: 4,
-  })),
-  mappings: [
-    ...Array.from({ length: Math.max(0, Math.floor(visionCells)) }).flatMap((_, cellIndex) =>
-      INPUT_CHANNELS.map((channel) => ({
-        id: `mapping-input-${channel}-${cellIndex}`,
-        kind: 'input' as const,
-        endpointId: `${DEFAULT_VISION_INPUT_ENDPOINT_ID}-${channel}-${cellIndex}`,
-        nodeId: `vision-${channel}-${cellIndex}`,
-      }))
-    ),
-    ...[movementBindings.turnLeft, movementBindings.moveForward, movementBindings.turnRight].map((action) => ({
-      id: `mapping-output-${action}`,
-      kind: 'output' as const,
-      endpointId: `${DEFAULT_MOTOR_OUTPUT_ENDPOINT_ID}-${action}`,
-      nodeId: `output-${action}`,
-    })),
-  ],
-});
-
-const createDefaultBrainIR = (): BrainIR => ({
-  neuronModels: [
-    {
-      id: DEFAULT_NEURON_MODEL_ID,
-      family: 'izhikevich',
-      label: '默认 Izhikevich 神经元',
-      params: {
-        a: 0.02,
-        b: 0.2,
-        c: -65,
-        d: 8,
-        threshold: 30,
-      },
-    },
-  ],
-  synapseModels: [
-    {
-      id: DEFAULT_SYNAPSE_MODEL_ID,
-      label: '默认静态电流突触',
-      kind: 'static-current',
-      defaults: {
-        weight: 1,
-        delayMs: 0,
-      },
-    },
-  ],
-  rootContainerId: HOST_ROOT_CONTAINER_ID,
-  neurons: [
-    {
-      id: 'neuron-1',
-      label: '神经元1',
-      neuronModelId: DEFAULT_NEURON_MODEL_ID,
-      initialState: {
-        v: -65,
-      },
-    },
-    {
-      id: 'neuron-2',
-      label: '神经元2',
-      neuronModelId: DEFAULT_NEURON_MODEL_ID,
-      initialState: {
-        v: -65,
-      },
-    },
-  ],
-  containers: [
-    {
-      id: HOST_ROOT_CONTAINER_ID,
-      label: '默认神经元组',
-      children: [
-        { scope: 'brain', nodeId: 'neuron-1' },
-        { scope: 'brain', nodeId: 'neuron-2' },
-      ],
-    },
-  ],
-});
-
-const createDefaultConnections = (
-  visionCells: number,
-  movementBindings: MovementWorldControlBindings = VISION_ACTION_MOVEMENT_BINDINGS
-): AgentConnection[] => {
-  const connections: AgentConnection[] = [];
-
-  for (let cellIndex = 0; cellIndex < visionCells; cellIndex += 1) {
-    connections.push(
-      {
-        id: `link-vision-R-${cellIndex}-neuron-1`,
-        from: { scope: 'bodyInput', nodeId: `vision-R-${cellIndex}`, portId: 'out' },
-        to: { scope: 'brain', nodeId: 'neuron-1', portId: 'dendrite' },
-        synapseModelId: DEFAULT_SYNAPSE_MODEL_ID,
-      },
-      {
-        id: `link-vision-G-${cellIndex}-neuron-1`,
-        from: { scope: 'bodyInput', nodeId: `vision-G-${cellIndex}`, portId: 'out' },
-        to: { scope: 'brain', nodeId: 'neuron-1', portId: 'dendrite' },
-        synapseModelId: DEFAULT_SYNAPSE_MODEL_ID,
-        parameterOverrides: {
-          weight: 0.75,
-        },
-      },
-      {
-        id: `link-vision-B-${cellIndex}-neuron-2`,
-        from: { scope: 'bodyInput', nodeId: `vision-B-${cellIndex}`, portId: 'out' },
-        to: { scope: 'brain', nodeId: 'neuron-2', portId: 'dendrite' },
-        synapseModelId: DEFAULT_SYNAPSE_MODEL_ID,
-        parameterOverrides: {
-          weight: 0.75,
-        },
-      }
-    );
-  }
-
-  connections.push(
-    {
-      id: 'link-neuron-1-neuron-2',
-      from: { scope: 'brain', nodeId: 'neuron-1', portId: 'axon' },
-      to: { scope: 'brain', nodeId: 'neuron-2', portId: 'dendrite' },
-      synapseModelId: DEFAULT_SYNAPSE_MODEL_ID,
-      parameterOverrides: {
-        weight: 0.5,
-      },
-    },
-    {
-      id: `link-neuron-1-output-${movementBindings.moveForward}`,
-      from: { scope: 'brain', nodeId: 'neuron-1', portId: 'axon' },
-      to: { scope: 'bodyOutput', nodeId: `output-${movementBindings.moveForward}`, portId: 'in' },
-      synapseModelId: DEFAULT_SYNAPSE_MODEL_ID,
-    },
-    {
-      id: `link-neuron-2-output-${movementBindings.turnLeft}`,
-      from: { scope: 'brain', nodeId: 'neuron-2', portId: 'axon' },
-      to: { scope: 'bodyOutput', nodeId: `output-${movementBindings.turnLeft}`, portId: 'in' },
-      synapseModelId: DEFAULT_SYNAPSE_MODEL_ID,
-    },
-    {
-      id: `link-neuron-2-output-${movementBindings.turnRight}`,
-      from: { scope: 'brain', nodeId: 'neuron-2', portId: 'axon' },
-      to: { scope: 'bodyOutput', nodeId: `output-${movementBindings.turnRight}`, portId: 'in' },
-      synapseModelId: DEFAULT_SYNAPSE_MODEL_ID,
-    }
   );
 
-  return connections;
+const createSeedOutputNodes = (movementBindings: MovementWorldControlBindings): MatrixNode[] =>
+  [movementBindings.turnLeft, movementBindings.moveForward, movementBindings.turnRight].map((action) => ({
+    id: `output-${action}`,
+    kind: 'output' as const,
+    target: `action.${action}`,
+    decayPerSecond: 4,
+  }));
+
+const createSeedChem = (
+  nodes: MatrixNode[],
+  visionCells: number,
+  movementBindings: MovementWorldControlBindings
+): number[][] => {
+  const indexOf = new Map(nodes.map((node, index) => [node.id, index]));
+  const chem = Array.from({ length: nodes.length }, () => Array.from({ length: nodes.length }, () => 0));
+  const setEntry = (preId: string, postId: string, weight: number) => {
+    const pre = indexOf.get(preId);
+    const post = indexOf.get(postId);
+    if (pre === undefined || post === undefined) {
+      return;
+    }
+    chem[pre][post] = weight;
+  };
+
+  for (let cellIndex = 0; cellIndex < visionCells; cellIndex += 1) {
+    setEntry(`vision-R-${cellIndex}`, 'neuron-1', 1);
+    setEntry(`vision-G-${cellIndex}`, 'neuron-1', 0.75);
+    setEntry(`vision-B-${cellIndex}`, 'neuron-2', 0.75);
+  }
+
+  setEntry('neuron-1', 'neuron-2', 0.5);
+  setEntry('neuron-1', `output-${movementBindings.moveForward}`, 1);
+  setEntry('neuron-2', `output-${movementBindings.turnLeft}`, 1);
+  setEntry('neuron-2', `output-${movementBindings.turnRight}`, 1);
+
+  return chem;
 };
 
-const createDefaultLayout = (
+const createSeedGroups = (): MatrixGroup[] => [
+  {
+    id: HOST_ROOT_GROUP_ID,
+    label: '默认神经元组',
+    children: [
+      { scope: 'neuron', nodeId: 'neuron-1' },
+      { scope: 'neuron', nodeId: 'neuron-2' },
+    ],
+  },
+];
+
+const createSeedLayout = (
   visionCells: number,
-  movementBindings: MovementWorldControlBindings = VISION_ACTION_MOVEMENT_BINDINGS
-): AgentLayoutIR => {
-  const nodes: AgentLayoutIR['nodes'] = {
-    [HOST_ROOT_CONTAINER_ID]: {
+  movementBindings: MovementWorldControlBindings
+) => {
+  const nodes: Record<string, { position?: { x: number; y: number }; collapsed?: boolean }> = {
+    [HOST_ROOT_GROUP_ID]: {
       position: { x: 300, y: 200 },
     },
     'neuron-1': {
@@ -301,16 +207,14 @@ const createDefaultLayout = (
     }
   }
 
-  return {
-    nodes,
-  };
+  return { nodes };
 };
 
-export const createVisionActionSeedAgentIR = (
+export const createVisionActionSeedAgentDocument = (
   visionCells: number = 36,
   name: string = '当前 Agent',
   movementBindings: MovementWorldControlBindings = VISION_ACTION_MOVEMENT_BINDINGS
-): AgentIR => {
+): MatrixAgentDocument => {
   const normalizedVisionCells = Math.max(0, Math.floor(visionCells));
   const timestamp = new Date().toISOString();
   const idSource =
@@ -318,12 +222,24 @@ export const createVisionActionSeedAgentIR = (
       ? crypto.randomUUID()
       : `agent-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
+  const nodes: MatrixNode[] = [
+    createSeedNeuron('neuron-1', '神经元1'),
+    createSeedNeuron('neuron-2', '神经元2'),
+    ...createSeedInputNodes(normalizedVisionCells),
+    ...createSeedOutputNodes(movementBindings),
+  ];
+
   return {
-    metadata: createAgentMetadata(name, timestamp, idSource),
-    body: createDefaultBodyIR(normalizedVisionCells, movementBindings),
-    brain: createDefaultBrainIR(),
-    connections: createDefaultConnections(normalizedVisionCells, movementBindings),
-    layout: createDefaultLayout(normalizedVisionCells, movementBindings),
+    schema: 'neuralsoup.matrix-agent',
+    formatVersion: 1,
+    metadata: createSeedMetadata(name, timestamp, idSource),
+    nodes,
+    chem: createSeedChem(nodes, normalizedVisionCells, movementBindings),
+    gap: Array.from({ length: nodes.length }, () => Array.from({ length: nodes.length }, () => 0)),
+    chemParams: { ...DEFAULT_CHEM_PARAMS },
+    groups: createSeedGroups(),
+    rootGroupId: HOST_ROOT_GROUP_ID,
+    layout: createSeedLayout(normalizedVisionCells, movementBindings),
   };
 };
 
@@ -343,9 +259,10 @@ export const createVisionActionHostProfile = (
   return {
     worldRegistry,
     movementBindings,
-    createSeedAgentIR: (visionCells, name = '当前 Agent') =>
-      createVisionActionSeedAgentIR(visionCells, name, movementBindings),
-    reconcileAgentIR: (agent, visionCells) => reconcileAgentIRVisionCells(agent, visionCells, worldRegistry),
+    createSeedAgentDocument: (visionCells, name = '当前 Agent') =>
+      createVisionActionSeedAgentDocument(visionCells, name, movementBindings),
+    reconcileAgentDocument: (document, visionCells) =>
+      reconcileMatrixDocumentVisionCells(document, visionCells, worldRegistry),
     createInputSignalProvider: createVisionActionInputSignalProvider,
     createOutputAdapter: () => createDefaultWorldActionOutputAdapter(movementBindings),
     createCommandApplier: () => createMovementWorldControlCommandApplier(movementBindings),
