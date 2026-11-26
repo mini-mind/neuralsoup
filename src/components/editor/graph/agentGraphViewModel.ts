@@ -16,7 +16,7 @@ import {
   isOutputNode,
 } from '../../../domain/brain';
 import type { Position } from '../../../domain/brain/shared';
-import { getGraphLinkCapabilities } from './graphLinkPolicy';
+import { getGraphLinkCapabilities, getGroupLinkCapabilities } from './graphLinkPolicy';
 import type {
   GraphBreadcrumbItem,
   GraphTopologyIndexes,
@@ -726,14 +726,12 @@ export const buildAgentGraphViewModel = ({
   document,
   navigationPath,
   draftNodePositions,
-  runtimeActiveNodeIds,
   installedSummary: _installedSummary,
   worldRegistry,
 }: {
   document: MatrixAgentDocument;
   navigationPath: string[];
   draftNodePositions: NodePositionDraftMap;
-  runtimeActiveNodeIds: string[];
   installedSummary?: unknown;
   worldRegistry: WorldRegistry;
 }): AgentGraphViewModel => {
@@ -810,18 +808,40 @@ export const buildAgentGraphViewModel = ({
           : 0;
     const direction = getNodeDirection(node);
     const leaf = isLeafNode(node);
-    const capabilities = getGraphLinkCapabilities(
-      {
-        refNodeId: node.id,
-        kind: node.kind,
-        leaf,
-        proxy: false,
-        local: true,
-        previewOnly: false,
-        direction,
-      },
-      currentScope
-    );
+    // 折叠的本地分组（簇）参与组间全连接拖线；根容器与展开组不参与。
+    const isClusterLinkableGroup =
+      !leaf &&
+      isContainerNode(node) &&
+      !expanded &&
+      node.refNodeId !== document.rootGroupId;
+    const capabilities = isClusterLinkableGroup
+      ? getGroupLinkCapabilities(
+          {
+            refNodeId: node.id,
+            kind: node.kind,
+            leaf,
+            proxy: false,
+            local: true,
+            previewOnly: false,
+            direction,
+          },
+          currentScope
+        )
+      : getGraphLinkCapabilities(
+          {
+            refNodeId: node.id,
+            kind: node.kind,
+            leaf,
+            proxy: false,
+            local: true,
+            previewOnly: false,
+            direction,
+          },
+          currentScope
+        );
+    const clusterKind = isContainerNode(node)
+      ? document.layout?.nodes[node.id]?.cluster?.kind ?? null
+      : null;
 
     nodes.push({
       id: node.id,
@@ -852,6 +872,7 @@ export const buildAgentGraphViewModel = ({
       expansionOffsetY: 0,
       runtimeInstalled: runtimeInstalledLeafCount > 0,
       runtimeInstalledLeafCount,
+      clusterKind,
     });
 
     if (!expanded || !isContainerNode(node)) {
@@ -908,6 +929,7 @@ export const buildAgentGraphViewModel = ({
         expansionOffsetY: AGENT_GRAPH_EXPANDED_GROUP_PADDING,
         runtimeInstalled: false,
         runtimeInstalledLeafCount: 0,
+        clusterKind: null,
       });
     }
   }
@@ -969,24 +991,6 @@ export const buildAgentGraphViewModel = ({
       };
     });
 
-  const activeViewNodeIds = new Set<string>();
-  for (const node of nodes) {
-    if (node.leaf && runtimeActiveNodeIds.includes(node.refNodeId)) {
-      activeViewNodeIds.add(node.viewId);
-      continue;
-    }
-
-    if (!node.leaf) {
-      const descendantActive = runtimeActiveNodeIds.some((activeNodeId) => {
-        const path = indexes.pathById.get(activeNodeId) ?? [];
-        return path.includes(node.id) || path.includes(node.refNodeId);
-      });
-      if (descendantActive) {
-        activeViewNodeIds.add(node.viewId);
-      }
-    }
-  }
-
   return {
     indexes,
     breadcrumbs,
@@ -999,6 +1003,5 @@ export const buildAgentGraphViewModel = ({
     nodes,
     viewNodeByViewId,
     links,
-    activeViewNodeIds,
   };
 };

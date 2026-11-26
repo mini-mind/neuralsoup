@@ -1,9 +1,5 @@
 import type { MatrixAgentSummary, MatrixValidationIssue } from '../domain/brain';
 
-export interface AgentRuntimeActivitySnapshot {
-  activeNodeIds: string[];
-}
-
 export interface AgentDraftStatus {
   state: 'structurally-valid' | 'invalid';
   summary: MatrixAgentSummary;

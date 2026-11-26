@@ -53,14 +53,31 @@ type MatrixNode =
 
 `groups` 承接旧 `brain.containers` 的分组语义：`children` 引用带 `scope: 'neuron' | 'signal' | 'group'`，scope 必须与节点 `kind` 推导一致。每个神经元必须恰好归属一个组；信号节点可以不属于任何组。
 
+## Neuron Clusters（簇视图层，2026-10-24 用户定案）
+
+簇是**纯视图层**概念，底层仍是平面矩阵（numpy/JAX 可直读），不引入新持久化语义：
+
+- 一个簇 = 一个普通分组 + 若干按参数分布物化的普通神经元。创建走 `src/domain/brain/matrix-cluster.ts` 的 `appendNeuronCluster`：确定性 seeded RNG 按 `NeuronClusterDistribution {kind: E|I, jitter}` 采样 Izhikevich 参数（E=Regular Spiking 兴奋，I=Fast Spiking 抑制），矩阵同步扩缩，成员写入分组与局部网格布局。
+- E/I 标识存在 `layout.nodes[groupId].cluster.kind`（视图元数据，Python 引擎可忽略）；画布据此渲染徽标。
+- **簇间链接 = 全连接物化**：折叠簇之间右键拖线（`getGroupLinkCapabilities` 允许折叠本地分组互连），命令层调用 `connectNeuronClustersFully` 把带符号权重写入两簇成员闭包的每个 chem 格（E 源默认 +0.75，I 源默认 -0.4；对角保持 0）。展开簇后即见铺开的成员神经元与逐条突触链接。
+- 簇展开/收起复用分组折叠机制；聚合边显示成员边数与权重总和。
+
+## Projects（项目层，2026-10-24）
+
+- 项目 = `{名称, 世界环境, 神经系统模板, brainId 引用}`，注册表存 localStorage `neuralsoup.project-registry.v1`（损坏隔离与 Brain Library 同模式）。
+- **agent 唯一真源仍在 Brain Library**——项目只持 brainId 引用，不内嵌文档；新建项目时由模板物化文档→入库→激活→登记项目（`useProjectRegistryCoordinator`）。悬空项目在加载时剪枝；激活项目锚点存 `.active` 键，刷新后回到上次项目，恢复失败回落默认 Agent 并保持工作区。
+- 世界环境注册表 `src/domain/world/worldEnvironments.ts`（当前仅浮游生物觅食场）；项目环境的 `worldSize` 驱动引擎世界尺寸。
+- 神经系统模板注册表 `src/host/agentTemplates.ts`（视觉-动作种子网络 / E-I 簇网络）；模板只是种子文档工厂，产物走常规编辑链路。
+- E2E 播种在 `main.tsx` 渲染前**同步**完成（`host/e2eStartupSeed.ts`）——放 effect 里会与测试改写 localStorage 的时机竞争。
+
 ## Layout And Session State
 
-`layout` 只保存持久化布局（节点位置、分组折叠状态）。以下内容不是持久化文档，而是编辑会话态：
+`layout` 只保存持久化布局（节点位置、分组折叠状态、簇 E/I 视图标识）。以下内容不是持久化文档，而是编辑会话态：
 
 - 画布视角、缩放。
 - 当前选择、框选、右键菜单、详情弹窗。
 - 拖拽中的草稿位置。
-- GraphView 的路径镜像和运行态高亮。
+- GraphView 的路径镜像。
 
 `useSNNTopologyState.ts` 持有 Graph 编辑会话真源；App 层只接收只读镜像，不复制第二套导航真源。
 
@@ -71,6 +88,7 @@ type MatrixNode =
 - `src/runtime/SimulationSession.ts`：管理一次仿真会话的安装、重置和生命周期（`setAgentDocument`）。
 - `src/engine/`：管理世界、控制器、Pixi 渲染与宿主交互。
 - `src/domain/brain/matrix-edit.ts`：节点/连接的纯编辑变换（增删节点时矩阵同步扩缩、引用剪枝）。
+- `src/domain/brain/matrix-cluster.ts`：神经元簇物化与簇间全连接（见 Neuron Clusters 节）。
 - `src/domain/brain/matrix-rules.ts`：视觉细胞数变化的收敛（剪枝越界输入信号）。
 
 边界要求：
@@ -94,6 +112,7 @@ type MatrixNode =
 ## Persistence
 
 - 本地库：localStorage key `neuralsoup.brain-library.v2`，envelope `{ storageVersion: 2, savedAt, brains: [{ agent: MatrixAgentDocument }] }`；损坏载荷隔离到 `.corrupt` 键并重置，不做隐式迁移。
+- 项目注册表：localStorage key `neuralsoup.project-registry.v1`（`.active` 键为当前项目锚点）。
 - 导入/导出文件：`{ version: 3, kind: 'neuralsoup-matrix-agent', agent: MatrixAgentDocument }`。
 
 ## Backend Engine Direction（2026-10-20 用户定案）

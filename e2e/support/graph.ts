@@ -18,12 +18,12 @@ export const enterCoreGroup = async (page: Page) => {
 
 export const closeTopologyDetailModal = async (page: Page) => {
   await page.keyboard.press('Escape');
-  await expect(page.locator(selectors.topologyDetailModal)).toHaveCount(0);
+  await expect(page.locator(selectors.topologyDetailPanel)).toHaveCount(0);
 };
 
 // 单击重试可能演变成双击并打开详情弹窗；点击节点前先关掉残留弹窗。
 export const closeModalIfOpen = async (page: Page) => {
-  const modal = page.locator(selectors.topologyDetailModal);
+  const modal = page.locator(selectors.topologyDetailPanel);
   if (await modal.count()) {
     await page.keyboard.press('Escape');
     await expect(modal).toHaveCount(0);
@@ -33,7 +33,7 @@ export const closeModalIfOpen = async (page: Page) => {
 // SVG 连线的 bbox 中心不一定落在线段上；连线的 g 元素自带 dblclick 处理器，
 // 直接对该元素派发 dblclick 事件并按需重试（瞬时重渲染可能把双击拆散）。
 export const openLinkDetailByDoubleClick = async (page: Page, selector: string) => {
-  const modal = page.locator(selectors.topologyDetailModal);
+  const modal = page.locator(selectors.topologyDetailPanel);
   const link = page.locator(selector).first();
   for (let attempt = 0; attempt < 4 && (await modal.count()) === 0; attempt += 1) {
     await link.dispatchEvent('dblclick');
@@ -42,7 +42,7 @@ export const openLinkDetailByDoubleClick = async (page: Page, selector: string) 
   await expect(modal).toBeVisible();
 };
 
-export const getDetailModal = (page: Page) => page.locator(selectors.topologyDetailModal);
+export const getDetailModal = (page: Page) => page.locator(selectors.topologyDetailPanel);
 
 export const getDetailField = (page: Page, selector: string) => getDetailModal(page).locator(selector).first();
 

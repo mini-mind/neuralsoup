@@ -43,7 +43,6 @@ interface GraphTopologyCanvasProps {
   links: GraphViewLink[];
   selectedNodeIds: string[];
   selectedLinkId: string | null;
-  activeViewNodeIds: Set<string>;
   capabilities: SharedCanvasCapabilities;
   onCanvasContextMenu: (event: React.MouseEvent<HTMLDivElement>) => void;
   onCanvasMouseDown: (event: React.MouseEvent<HTMLDivElement>) => void;
@@ -56,6 +55,7 @@ interface GraphTopologyCanvasProps {
   onCloseContextMenu: () => void;
   onAddNeuronAt: (x: number, y: number) => void;
   onAddNeuronGroupAt: (x: number, y: number) => void;
+  onOpenClusterCreateAt: (kind: 'E' | 'I', x: number, y: number) => void;
   onAddInputSignalAt: (x: number, y: number) => void;
   onAddOutputSignalAt: (x: number, y: number) => void;
   onAggregateSelectedNodes: () => void;
@@ -64,6 +64,9 @@ interface GraphTopologyCanvasProps {
   onMoveNodeOutToParent: (nodeId: string) => void;
   onMoveSelectionIntoGroup: (nodeId: string) => void;
   onRemoveSelection: () => void;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onZoomFit: () => void;
 }
 
 const formatWeight = (weight: number) => (Number.isInteger(weight) ? `${weight}` : weight.toFixed(2));
@@ -90,7 +93,6 @@ const GraphTopologyCanvas: React.FC<GraphTopologyCanvasProps> = ({
   links,
   selectedNodeIds,
   selectedLinkId,
-  activeViewNodeIds,
   capabilities,
   onCanvasContextMenu,
   onCanvasMouseDown,
@@ -103,6 +105,7 @@ const GraphTopologyCanvas: React.FC<GraphTopologyCanvasProps> = ({
   onCloseContextMenu,
   onAddNeuronAt,
   onAddNeuronGroupAt,
+  onOpenClusterCreateAt,
   onAddInputSignalAt,
   onAddOutputSignalAt,
   onAggregateSelectedNodes,
@@ -111,6 +114,9 @@ const GraphTopologyCanvas: React.FC<GraphTopologyCanvasProps> = ({
   onMoveNodeOutToParent,
   onMoveSelectionIntoGroup,
   onRemoveSelection,
+  onZoomIn,
+  onZoomOut,
+  onZoomFit,
 }) => {
   const findEditableLinkNearClientPoint = useCallback(
     (clientX: number, clientY: number) => {
@@ -217,6 +223,22 @@ const GraphTopologyCanvas: React.FC<GraphTopologyCanvasProps> = ({
           label: '新建分组',
           onClick: () => {
             onAddNeuronGroupAt(contextMenu.scene.x + scene.origin.x, contextMenu.scene.y + scene.origin.y);
+            onCloseContextMenu();
+          },
+        });
+        actions.push({
+          key: 'topology-context-new-cluster-e',
+          label: '新建 E 簇（兴奋）',
+          onClick: () => {
+            onOpenClusterCreateAt('E', contextMenu.scene.x + scene.origin.x, contextMenu.scene.y + scene.origin.y);
+            onCloseContextMenu();
+          },
+        });
+        actions.push({
+          key: 'topology-context-new-cluster-i',
+          label: '新建 I 簇（抑制）',
+          onClick: () => {
+            onOpenClusterCreateAt('I', contextMenu.scene.x + scene.origin.x, contextMenu.scene.y + scene.origin.y);
             onCloseContextMenu();
           },
         });
@@ -356,6 +378,7 @@ const GraphTopologyCanvas: React.FC<GraphTopologyCanvasProps> = ({
     onAddNeuronAt,
     onAddNeuronGroupAt,
     onAddOutputSignalAt,
+    onOpenClusterCreateAt,
     onAggregateSelectedNodes,
     onCloseContextMenu,
     onMoveNodeOutToParent,
@@ -397,6 +420,45 @@ const GraphTopologyCanvas: React.FC<GraphTopologyCanvasProps> = ({
       }}
       beforeScene={
         <>
+          <div
+            className="topology-canvas-toolbar"
+            data-testid="topology-canvas-toolbar"
+            onMouseDown={(event) => event.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
+            onContextMenu={(event) => event.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="topology-canvas-toolbar-button"
+              data-testid="topology-zoom-out-button"
+              title="缩小"
+              aria-label="缩小"
+              onClick={onZoomOut}
+            >
+              −
+            </button>
+            <button
+              type="button"
+              className="topology-canvas-toolbar-button"
+              data-testid="topology-zoom-fit-button"
+              title="适配视图"
+              aria-label="适配视图"
+              onClick={onZoomFit}
+            >
+              ⤢
+            </button>
+            <button
+              type="button"
+              className="topology-canvas-toolbar-button"
+              data-testid="topology-zoom-in-button"
+              title="放大"
+              aria-label="放大"
+              onClick={onZoomIn}
+            >
+              +
+            </button>
+          </div>
+
           {interaction?.type === 'linking' ? (
             <div className="topology-pending-link" data-testid="topology-pending-link">
               右键拖到目标叶子节点完成连接
@@ -463,17 +525,17 @@ const GraphTopologyCanvas: React.FC<GraphTopologyCanvasProps> = ({
       <TopologyNodeLayer
         nodes={scene.list.map((node) => {
           const selected = selectedNodeIds.includes(node.viewId);
-          const active = activeViewNodeIds.has(node.viewId);
           const pending = pendingNodeIds.includes(node.viewId);
           const canonicalOnly = !node.runtimeInstalled && node.kind === 'signal';
           const nodeClassName = [
             'topology-node',
             node.leaf ? 'is-leaf' : 'is-group',
             `is-${node.kind}`,
+            node.clusterKind === 'E' ? 'is-cluster-e' : '',
+            node.clusterKind === 'I' ? 'is-cluster-i' : '',
             node.expanded ? 'is-expanded' : '',
             node.expansionParentId ? 'is-expanded-child' : '',
             selected ? 'is-selected' : '',
-            active ? 'is-active' : '',
             pending ? 'is-pending' : '',
             node.proxy ? 'is-proxy' : '',
             canonicalOnly ? 'is-canonical-only' : '',
@@ -567,6 +629,14 @@ const GraphTopologyCanvas: React.FC<GraphTopologyCanvasProps> = ({
                 </div>
                 {node.kind !== 'neuron-group' || node.expanded ? null : (
                   <>
+                    {node.clusterKind ? (
+                      <div
+                        className={`topology-node-cluster-badge ${node.clusterKind === 'E' ? 'is-e' : 'is-i'}`}
+                        data-testid={`topology-node-cluster-${node.clusterKind.toLowerCase()}-${node.id}`}
+                      >
+                        {node.clusterKind}
+                      </div>
+                    ) : null}
                     <div className="topology-node-label">{node.label}</div>
                     <div className="topology-node-detail">{node.detail}</div>
                   </>

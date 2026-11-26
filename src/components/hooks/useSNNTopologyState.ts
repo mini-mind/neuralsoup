@@ -75,7 +75,6 @@ interface UseSNNTopologyStateOptions {
   document: MatrixAgentDocument;
   worldRegistry: WorldRegistry;
   graphSessionToken?: string;
-  runtimeActiveNodeIds?: string[];
   onDocumentChange?: (
     updater: (current: MatrixAgentDocument) => MatrixAgentDocument,
     options?: GraphDocumentChangeOptions
@@ -101,7 +100,6 @@ export const useSNNTopologyState = ({
   document,
   worldRegistry,
   graphSessionToken = 'default',
-  runtimeActiveNodeIds = [],
   onDocumentChange,
 }: UseSNNTopologyStateOptions) => {
   const [navigationPath, setNavigationPath] = useState<string[]>(() => getDefaultNavigationPath(document));
@@ -154,10 +152,9 @@ export const useSNNTopologyState = ({
         document,
         navigationPath,
         draftNodePositions,
-        runtimeActiveNodeIds,
         worldRegistry,
       }),
-    [document, draftNodePositions, navigationPath, runtimeActiveNodeIds, worldRegistry]
+    [document, draftNodePositions, navigationPath, worldRegistry]
   );
   const {
     breadcrumbs,
@@ -167,7 +164,6 @@ export const useSNNTopologyState = ({
     nodes,
     viewNodeByViewId,
     links,
-    activeViewNodeIds,
   } = agentViewModel;
   const linkById = useMemo(
     () => new Map(links.map((link) => [link.id, link] as const)),
@@ -569,6 +565,7 @@ export const useSNNTopologyState = ({
     removeSelected,
     addNeuronAt,
     addNeuronGroupAt,
+    appendNeuronClusterAt,
     addInputSignalAt,
     addOutputSignalAt,
     createNeuronAndConnectAt,
@@ -634,7 +631,6 @@ export const useSNNTopologyState = ({
     canvasViewport,
     canvasScale,
     viewNodeByViewId,
-    activeViewNodeIds,
     activeNode,
     activeLink,
     navigateTo,
@@ -659,6 +655,7 @@ export const useSNNTopologyState = ({
     removeSelected,
     addNeuronAt,
     addNeuronGroupAt,
+    appendNeuronClusterAt,
     addInputSignalAt,
     addOutputSignalAt,
     createNeuronAndConnectAt,

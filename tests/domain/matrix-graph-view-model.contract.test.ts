@@ -90,7 +90,6 @@ const buildViewModel = (document: MatrixAgentDocument, navigationPath: string[],
     document,
     navigationPath,
     draftNodePositions,
-    runtimeActiveNodeIds: [],
     worldRegistry: WORLD_REGISTRY,
   });
 
@@ -104,20 +103,6 @@ test('agent graph view expanded children expose separate viewId and refId indexe
   assert.equal(viewModel.viewNodeByViewId.get('neuron-1'), undefined);
 });
 
-test('agent graph view expanded children use viewId for active highlights', () => {
-  const document = createViewModelDocument();
-  const viewModel = buildAgentGraphViewModel({
-    document,
-    navigationPath: [document.rootGroupId],
-    draftNodePositions: {},
-    runtimeActiveNodeIds: ['neuron-1'],
-    worldRegistry: WORLD_REGISTRY,
-  });
-
-  assert.equal(viewModel.activeViewNodeIds.has('expanded-group::neuron-1'), true);
-  assert.equal(viewModel.activeViewNodeIds.has('neuron-1'), false);
-});
-
 test('agent graph identity semantics keep expanded child as view projection while enter scope switches to ref identity', () => {
   const document = createViewModelDocument();
 
@@ -125,14 +110,12 @@ test('agent graph identity semantics keep expanded child as view projection whil
     document,
     navigationPath: [document.rootGroupId],
     draftNodePositions: {},
-    runtimeActiveNodeIds: ['neuron-1'],
     worldRegistry: WORLD_REGISTRY,
   });
   const enteredScopeView = buildAgentGraphViewModel({
     document,
     navigationPath: [document.rootGroupId, 'expanded-group'],
     draftNodePositions: {},
-    runtimeActiveNodeIds: ['neuron-1'],
     worldRegistry: WORLD_REGISTRY,
   });
 
@@ -140,9 +123,6 @@ test('agent graph identity semantics keep expanded child as view projection whil
   assert.equal(enteredScopeView.scopeKey, 'root-group/expanded-group');
   assert.deepEqual(expandedScopeView.breadcrumbs.map((item) => item.id), ['root']);
   assert.deepEqual(enteredScopeView.breadcrumbs.map((item) => item.id), ['root', 'root-group', 'expanded-group']);
-  assert.equal(expandedScopeView.activeViewNodeIds.has('expanded-group::neuron-1'), true);
-  assert.equal(enteredScopeView.activeViewNodeIds.has('neuron-1'), true);
-  assert.equal(enteredScopeView.activeViewNodeIds.has('expanded-group::neuron-1'), false);
 });
 
 test('agent graph expanded group size derives from persisted child bounds with padding and minimum size', () => {
@@ -160,7 +140,6 @@ test('agent graph expanded group size derives from persisted child bounds with p
       'neuron-1': { x: 1400, y: 1300 },
       'neuron-2': { x: 1800, y: 1600 },
     },
-    runtimeActiveNodeIds: [],
     worldRegistry: WORLD_REGISTRY,
   });
 
@@ -185,7 +164,6 @@ test('agent graph expanded child local projection uses persisted canvas position
       'neuron-1': { x: 1000, y: 1000 },
       'neuron-2': { x: 2000, y: 2000 },
     },
-    runtimeActiveNodeIds: [],
     worldRegistry: WORLD_REGISTRY,
   });
 

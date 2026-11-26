@@ -95,7 +95,8 @@ export const getGraphContextMenuItemCount = ({
   selectionMode = 'none',
 }: GetGraphContextMenuItemCountOptions): number => {
   if (kind === 'canvas') {
-    return (canCreateNodeAtCanvasContext ? 2 : 0) + (canCreateSignalAtCanvasContext ? 2 : 0);
+    // 新建神经元 / 新建分组 / 新建 E 簇 / 新建 I 簇（簇创建项与节点创建项同能力门控）。
+    return (canCreateNodeAtCanvasContext ? 4 : 0) + (canCreateSignalAtCanvasContext ? 2 : 0);
   }
 
   if (kind === 'selection') {

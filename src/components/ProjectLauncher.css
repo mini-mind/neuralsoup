@@ -1,0 +1,191 @@
+/* 项目启动器：进入应用后的第一屏（暗色基调与编辑器面板一致） */
+
+.project-launcher {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  width: 100vw;
+  overflow: auto;
+  background: #141414;
+  color: #d4d4d4;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+.project-launcher-header {
+  padding: 40px 48px 20px;
+  border-bottom: 1px solid #262626;
+}
+
+.project-launcher-title {
+  margin: 0;
+  font-size: 24px;
+  letter-spacing: 0.5px;
+  color: #f08c28;
+}
+
+.project-launcher-subtitle {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: #9d9d9d;
+}
+
+.project-launcher-status {
+  margin-top: 12px;
+  padding: 8px 12px;
+  border: 1px solid #6b4a1f;
+  border-radius: 6px;
+  background: #2a2117;
+  color: #e0b375;
+  font-size: 12px;
+}
+
+.project-launcher-body {
+  display: grid;
+  grid-template-columns: minmax(320px, 1.2fr) minmax(320px, 1fr);
+  gap: 24px;
+  padding: 24px 48px 48px;
+  align-items: start;
+}
+
+.project-launcher-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.project-launcher-empty {
+  padding: 28px 20px;
+  border: 1px dashed #3a3a3a;
+  border-radius: 6px;
+  color: #9d9d9d;
+  font-size: 13px;
+  text-align: center;
+}
+
+.project-launcher-card {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  border: 1px solid #3a3a3a;
+  border-radius: 6px;
+  background: #1b1b1b;
+  transition: border-color 0.15s ease;
+}
+
+.project-launcher-card:hover,
+.project-launcher-card.is-active {
+  border-color: #f08c28;
+}
+
+.project-launcher-card-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 14px 16px;
+  border: none;
+  border-radius: 6px 0 0 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.project-launcher-card-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: #e8e8e8;
+}
+
+.project-launcher-card-meta {
+  font-size: 12px;
+  color: #9d9d9d;
+}
+
+.project-launcher-card-time {
+  font-size: 11px;
+  color: #6f6f6f;
+}
+
+.project-launcher-card-delete {
+  flex: 0 0 auto;
+  padding: 0 14px;
+  border: none;
+  border-left: 1px solid #3a3a3a;
+  border-radius: 0 6px 6px 0;
+  background: transparent;
+  color: #9d9d9d;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.project-launcher-card-delete:hover {
+  color: #ff7b72;
+  background: #2a1a1a;
+}
+
+.project-launcher-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  border: 1px solid #3a3a3a;
+  border-radius: 6px;
+  background: #1b1b1b;
+}
+
+.project-launcher-form-title {
+  margin: 0;
+  font-size: 15px;
+  color: #e8e8e8;
+}
+
+.project-launcher-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.project-launcher-field-label {
+  font-size: 12px;
+  color: #9d9d9d;
+}
+
+.project-launcher-field input,
+.project-launcher-field select {
+  padding: 8px 10px;
+  border: 1px solid #3a3a3a;
+  border-radius: 4px;
+  background: #111;
+  color: #e8e8e8;
+  font-size: 13px;
+}
+
+.project-launcher-field input:focus,
+.project-launcher-field select:focus {
+  outline: none;
+  border-color: #f08c28;
+}
+
+.project-launcher-field-hint {
+  font-size: 11px;
+  color: #7c7c7c;
+  line-height: 1.5;
+}
+
+.project-launcher-submit {
+  margin-top: 4px;
+  padding: 10px 16px;
+  border: none;
+  border-radius: 4px;
+  background: #f08c28;
+  color: #1b1b1b;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.project-launcher-submit:hover {
+  background: #ffa04d;
+}

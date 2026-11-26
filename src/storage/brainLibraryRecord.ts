@@ -29,15 +29,21 @@ const isFiniteNumber = (value: unknown): value is number => typeof value === 'nu
 
 const createAgentLibraryId = (): string => `agent-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
+const isCanonicalLayoutClusterState = (value: unknown): boolean =>
+  isObject(value) &&
+  hasOnlyKeys(value, ['kind']) &&
+  (value.kind === 'E' || value.kind === 'I');
+
 const isCanonicalLayoutNodeState = (value: unknown): boolean =>
   isObject(value) &&
-  hasOnlyKeys(value, ['position', 'collapsed']) &&
+  hasOnlyKeys(value, ['position', 'collapsed', 'cluster']) &&
   (value.position === undefined ||
     (isObject(value.position) &&
       hasOnlyKeys(value.position, ['x', 'y']) &&
       isFiniteNumber(value.position.x) &&
       isFiniteNumber(value.position.y))) &&
-  (value.collapsed === undefined || typeof value.collapsed === 'boolean');
+  (value.collapsed === undefined || typeof value.collapsed === 'boolean') &&
+  (value.cluster === undefined || isCanonicalLayoutClusterState(value.cluster));
 
 const isCanonicalAgentMetadataShape = (value: unknown): value is AgentMetadataShape =>
   isAgentMetadata(value) &&

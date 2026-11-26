@@ -1,4 +1,6 @@
 export const selectors = {
+  appShell: '[data-testid="app-shell"]',
+  projectLauncher: '[data-testid="project-launcher"]',
   simulationCanvas: '[data-testid="simulation-canvas"]',
   appSplitter: '[data-testid="app-splitter"]',
   simulationPanel: '[data-testid="simulation-panel"]',
@@ -61,8 +63,7 @@ export const selectors = {
   topologyNodeCenters: '[data-testid="topology-node-centers"]',
   topologyNodeViewPositions: '[data-testid="topology-node-view-positions"]',
   topologyBreadcrumbRoot: '[data-testid="topology-breadcrumb-root"]',
-  topologyDetailModal: '[data-testid="topology-detail-modal"]',
-  topologyDetailModalOverlay: '[data-testid="topology-detail-modal-overlay"]',
+  topologyDetailPanel: '[data-testid="topology-detail-panel"]',
   topologyDetailClose: '[data-testid="topology-detail-close"]',
   topologyActionMoveOut: '[data-testid="topology-action-move-out"]',
   topologyCanonicalInputCount: '[data-testid="topology-canonical-input-count"]',

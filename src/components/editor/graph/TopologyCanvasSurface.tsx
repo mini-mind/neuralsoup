@@ -55,6 +55,8 @@ const TopologyCanvasSurface: React.FC<TopologyCanvasSurfaceProps> = ({
   sceneDataTestId = 'topology-scene',
 }) => {
   const normalizedSelectionRect = selectionRect ? normalizeRect(selectionRect) : null;
+  // Nengo 式网格：背景网格随视口平移、随缩放变密，给画布提供空间参照。
+  const gridCellSize = 24 * canvasScale;
 
   return (
     <div
@@ -70,6 +72,8 @@ const TopologyCanvasSurface: React.FC<TopologyCanvasSurfaceProps> = ({
       style={{
         width: Math.max(width, 1),
         height: Math.max(height, 1),
+        backgroundSize: `${gridCellSize}px ${gridCellSize}px`,
+        backgroundPosition: `${canvasViewport.x}px ${canvasViewport.y}px`,
       }}
       onContextMenu={onCanvasContextMenu}
       onMouseDown={onCanvasMouseDown}

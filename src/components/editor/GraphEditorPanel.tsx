@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import SNNTopologyEditor from '../SNNTopologyEditor';
 import type { MatrixAgentDocument, MatrixAgentSummary, WorldRegistry } from '../../domain/brain';
-import type { AgentDraftStatus, AgentRuntimeActivitySnapshot, AgentRuntimeStatus } from '../../types/agentRuntime';
+import type { AgentDraftStatus, AgentRuntimeStatus } from '../../types/agentRuntime';
 import type { GraphPathItem } from './types';
 import type { GraphDocumentChangeOptions } from '../hooks/useSNNTopologyState';
 
@@ -14,7 +14,6 @@ interface GraphEditorPanelProps {
   worldRegistry: WorldRegistry;
   runtimeStatus: AgentRuntimeStatus;
   draftStatus: AgentDraftStatus;
-  runtimeActivity: AgentRuntimeActivitySnapshot;
   onDocumentChange: (
     updater: (current: MatrixAgentDocument) => MatrixAgentDocument,
     options?: GraphDocumentChangeOptions
@@ -32,7 +31,6 @@ const GraphEditorPanel: React.FC<GraphEditorPanelProps> = ({
   worldRegistry,
   runtimeStatus,
   draftStatus,
-  runtimeActivity,
   onDocumentChange,
   onMirroredGraphPathSync,
   onBridgePathNavigatorRegister
@@ -92,7 +90,6 @@ const GraphEditorPanel: React.FC<GraphEditorPanelProps> = ({
           onBridgePathNavigatorRegister={onBridgePathNavigatorRegister}
           runtimeStatus={runtimeStatus}
           draftStatus={draftStatus}
-          runtimeActivity={runtimeActivity}
           isActive={isActive}
         />
       </div>

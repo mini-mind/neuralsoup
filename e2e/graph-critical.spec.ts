@@ -299,3 +299,20 @@ test('critical: expanded group body supports marquee and right-pan while title r
   expect(afterMove.x).toBeGreaterThan(beforeMove.x + 20);
   expect(afterMove.y).toBeGreaterThan(beforeMove.y + 8);
 });
+
+test('critical: canvas toolbar zoom buttons and fit view converge the session viewport', async ({ page }) => {
+  await expect(page.locator(selectors.topologyCanvasScale)).toHaveText('1.00');
+
+  await page.locator('[data-testid="topology-zoom-in-button"]').click();
+  await expect(page.locator(selectors.topologyCanvasScale)).toHaveText('1.20');
+
+  await page.locator('[data-testid="topology-zoom-out-button"]').click();
+  await page.locator('[data-testid="topology-zoom-out-button"]').click();
+  await expect(page.locator(selectors.topologyCanvasScale)).toHaveText('0.83');
+
+  // 种子场景远大于画布，适配视图收敛到下限缩放并重置视口
+  await page.locator('[data-testid="topology-zoom-fit-button"]').click();
+  await expect(page.locator(selectors.topologyCanvasScale)).toHaveText('0.40');
+  const offsetX = Number.parseFloat(await page.locator(selectors.topologyCanvasOffset).innerText());
+  expect(Number.isFinite(offsetX)).toBe(true);
+});

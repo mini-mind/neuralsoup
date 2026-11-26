@@ -175,7 +175,7 @@ const getSceneClientPoint = async (page: Page, scenePoint: { x: number; y: numbe
 
 const getSvgLineMidpoint = async (page: Page, selector: string) => {
   const locator = page.locator(selector).first();
-  const line = locator.locator('line.topology-link-hit, line.topology-link-stroke').first();
+  const line = locator.locator('path.topology-link-hit, path.topology-link-stroke').first();
   const point = await line.evaluate((element) => {
     const x1 = Number.parseFloat(element.getAttribute('x1') ?? '');
     const y1 = Number.parseFloat(element.getAttribute('y1') ?? '');
@@ -336,9 +336,6 @@ const dispatchCanvasMouseSequence = async (
     }
   }, sequence);
 };
-
-const getRuntimeActiveNodeIds = async (page: Page) =>
-  page.evaluate(() => window.__NEURALSOUP_TEST_API__?.getRuntimeActiveNodeIds() ?? []);
 
 const getRuntimeDiagnostics = async (page: Page) => ({
   state: await page.locator(selectors.topologyRuntimeState).innerText(),
@@ -942,7 +939,7 @@ test('brain library asks before replacing an unsaved current Brain', async ({ pa
   await expect(page.locator(selectors.brainLibraryModal)).toBeVisible();
 });
 
-test('brain switch resets lifecycle stats and runtime activity before installing the selected Brain', async ({ page }, testInfo) => {
+test('brain switch resets lifecycle stats before installing the selected Brain', async ({ page }, testInfo) => {
   if (!(await expectInteractiveRenderReady(page, testInfo))) {
     return;
   }
@@ -954,9 +951,6 @@ test('brain switch resets lifecycle stats and runtime activity before installing
 
   await page.locator(selectors.startPauseButton).click();
   await expect(page.locator(selectors.runState)).toHaveText('running');
-  await expect
-    .poll(async () => Number.parseInt(await page.locator('[data-testid="topology-runtime-active-node-count"]').innerText(), 10))
-    .toBeGreaterThan(0);
 
   await page.reload();
   if (!(await expectInteractiveRenderReady(page, testInfo))) {
@@ -974,7 +968,6 @@ test('brain switch resets lifecycle stats and runtime activity before installing
 
   await expect(page.locator(selectors.runState)).toHaveText('idle');
   await expect(page.locator('[data-testid="fps-value"]')).toHaveText('0.0');
-  await expect(page.locator('[data-testid="topology-runtime-active-node-count"]')).toHaveText('0');
   await expect(page.locator(selectors.topologyRuntimeState)).toHaveText('applied');
 });
 
@@ -1331,83 +1324,6 @@ test('graph view shows the root container and supports hierarchical navigation w
   await expect(page.locator('[data-testid^="topology-node-proxy:"]')).toHaveCount(0);
 });
 
-test('graph view syncs runtime active nodes from simulator hooks into visible highlight state', async ({ page }, testInfo) => {
-  if (!(await expectInteractiveRenderReady(page, testInfo))) {
-    return;
-  }
-
-  await page.locator(selectors.editorTabGraph).click();
-  await page.locator(selectors.startPauseButton).click();
-
-  await expect
-    .poll(async () => {
-      const activeNodeIds = await getRuntimeActiveNodeIds(page);
-      return activeNodeIds.length;
-    })
-    .toBeGreaterThan(0);
-
-  await expect
-    .poll(async () => Number.parseInt(await page.locator('[data-testid="topology-runtime-active-node-count"]').innerText(), 10))
-    .toBeGreaterThan(0);
-
-  await expect
-    .poll(async () => page.locator('.topology-node.is-active').count())
-    .toBeGreaterThan(0);
-});
-
-test('graph view preserves active highlight when dragging a node after runtime activity is observed', async ({ page }, testInfo) => {
-  if (!(await expectInteractiveRenderReady(page, testInfo))) {
-    return;
-  }
-
-  await page.locator(selectors.editorTabGraph).click();
-  await shrinkVisionCells(page);
-  await page.locator(selectors.startPauseButton).click();
-
-  await expect
-    .poll(async () => {
-      const activeNode = page.locator('.topology-node.is-active').first();
-      const testId = await activeNode.getAttribute('data-testid').catch(() => null);
-      return testId ?? '';
-    })
-    .not.toEqual('');
-
-  const activeNodeTestId =
-    (await page.locator('.topology-node.is-active').first().getAttribute('data-testid')) ?? '';
-
-  await page.locator(selectors.startPauseButton).click();
-  await expect(page.locator(selectors.runState)).toHaveText('paused');
-
-  const activeNode = page.locator(`[data-testid="${activeNodeTestId}"]`);
-  await expect(activeNode).toHaveClass(/is-active/);
-
-  // 活动节点可能落在可视区外（收缩场景后 vision 信号在两侧）；用节点中心摘要算出画布内坐标再交互。
-  const activeCenter = await getLocatorCenter(page, `[data-testid="${activeNodeTestId}"]`);
-  const graphCanvas = await getCanvasBox(page);
-  const deltaX = graphCanvas.x + graphCanvas.width / 2 - activeCenter.x;
-  const deltaY = graphCanvas.y + graphCanvas.height / 2 - activeCenter.y;
-  if (Math.abs(deltaX) > 1 || Math.abs(deltaY) > 1) {
-    await dragOnCanvas(
-      page,
-      { x: graphCanvas.x + graphCanvas.width / 2, y: graphCanvas.y + graphCanvas.height / 2 },
-      { x: graphCanvas.x + graphCanvas.width / 2 + deltaX, y: graphCanvas.y + graphCanvas.height / 2 + deltaY },
-      { button: 'right' }
-    );
-  }
-
-  const beforeDrag = await activeNode.boundingBox();
-  if (!beforeDrag) {
-    throw new Error(`Bounding box not available for ${activeNodeTestId}`);
-  }
-
-  await activeNode.hover();
-  await page.mouse.down();
-  await page.mouse.move(beforeDrag.x + 48, beforeDrag.y + 24, { steps: 10 });
-  await page.mouse.up();
-
-  await expect(activeNode).toHaveClass(/is-active/);
-});
-
 test('graph view edits leaf params and leaf link weights through topology inspectors', async ({ page }, testInfo) => {
   if (!(await expectInteractiveRenderReady(page, testInfo))) {
     return;
@@ -1420,20 +1336,20 @@ test('graph view edits leaf params and leaf link weights through topology inspec
   await expect(page.locator(selectors.topologyRuntimeConnectionCount)).toHaveText(String(runtimeConnectionCount));
 
   await doubleClickNode(page, selectors.nodeNeuronOne);
-  await expect(page.locator(selectors.topologyDetailModal)).toBeVisible();
+  await expect(page.locator(selectors.topologyDetailPanel)).toBeVisible();
   await page.locator(selectors.neuronLabelInput).fill('已编辑神经元');
   await page.locator(selectors.neuronInitialStateVInput).fill('-62');
   await page.locator(selectors.neuronInitialStateUInput).fill('-11');
   await closeTopologyDetailModal(page);
   await doubleClickNode(page, selectors.nodeNeuronOne);
-  await expect(page.locator(selectors.topologyDetailModal)).toBeVisible();
+  await expect(page.locator(selectors.topologyDetailPanel)).toBeVisible();
   await expect(page.locator(selectors.neuronLabelInput)).toHaveValue('已编辑神经元');
   await expect(page.locator(selectors.neuronInitialStateVInput)).toHaveValue('-62');
   await expect(page.locator(selectors.neuronInitialStateUInput)).toHaveValue('-11');
   await page.locator(selectors.neuronInitialStateUInput).fill('');
   await closeTopologyDetailModal(page);
   await doubleClickNode(page, selectors.nodeNeuronOne);
-  await expect(page.locator(selectors.topologyDetailModal)).toBeVisible();
+  await expect(page.locator(selectors.topologyDetailPanel)).toBeVisible();
   await expect(page.locator(selectors.neuronInitialStateVInput)).toHaveValue('-62');
   await expect(page.locator(selectors.neuronInitialStateUInput)).toHaveValue('');
   await closeTopologyDetailModal(page);
@@ -1446,7 +1362,7 @@ test('graph view edits leaf params and leaf link weights through topology inspec
     page,
     `[data-topology-link-from-node-id="neuron-1"][data-topology-link-to-node-id="neuron-2"]`
   );
-  await expect(page.locator(selectors.topologyDetailModal)).toBeVisible();
+  await expect(page.locator(selectors.topologyDetailPanel)).toBeVisible();
   await page.locator(selectors.connectionWeightInput).fill('1.25');
   await closeTopologyDetailModal(page);
   await expect(getLeafLinkLocator(page, 'neuron-1', 'neuron-2')).toContainText('1.25');
@@ -1454,7 +1370,7 @@ test('graph view edits leaf params and leaf link weights through topology inspec
     page,
     `[data-topology-link-from-node-id="neuron-1"][data-topology-link-to-node-id="neuron-2"]`
   );
-  await expect(page.locator(selectors.topologyDetailModal)).toBeVisible();
+  await expect(page.locator(selectors.topologyDetailPanel)).toBeVisible();
   await expect(page.locator(selectors.connectionWeightInput)).toHaveValue('1.25');
   await closeTopologyDetailModal(page);
   await expect(page.locator(selectors.topologyRuntimeConnectionCount)).toHaveText(String(runtimeConnectionCount));
@@ -1611,7 +1527,7 @@ test('graph view routes link-covered left-drag through canvas gestures without l
   await expect(page.locator('.topology-marquee')).toHaveCount(0);
 
   await doubleClickAtCenter(page, linkSelector);
-  await expect(page.locator(selectors.topologyDetailModal)).toBeVisible();
+  await expect(page.locator(selectors.topologyDetailPanel)).toBeVisible();
   await expect(page.locator(selectors.connectionWeightInput)).toBeVisible();
   await closeTopologyDetailModal(page);
 });
@@ -1899,17 +1815,17 @@ test('graph view keyboard interactions remain safe after event hook removal', as
   await enterCoreGroup(page);
 
   await doubleClickNode(page, selectors.nodeNeuronOne);
-  await expect(page.locator(selectors.topologyDetailModal)).toBeVisible();
+  await expect(page.locator(selectors.topologyDetailPanel)).toBeVisible();
   await page.locator(selectors.neuronLabelInput).focus();
   await page.keyboard.press('Backspace');
-  await expect(page.locator(selectors.topologyDetailModal)).toBeVisible();
+  await expect(page.locator(selectors.topologyDetailPanel)).toBeVisible();
   await expect(page.locator(selectors.nodeNeuronOne)).toHaveCount(1);
   await page.locator(selectors.topologyDetailClose).focus();
   await page.keyboard.press('Backspace');
-  await expect(page.locator(selectors.topologyDetailModal)).toBeVisible();
+  await expect(page.locator(selectors.topologyDetailPanel)).toBeVisible();
   await expect(page.locator(selectors.nodeNeuronOne)).toHaveCount(1);
   await page.keyboard.press('Escape');
-  await expect(page.locator(selectors.topologyDetailModal)).toHaveCount(0);
+  await expect(page.locator(selectors.topologyDetailPanel)).toHaveCount(0);
 
   await beginRightLinkFromNode(page, selectors.nodeNeuronOne);
   await page.mouse.move((await getLocatorCenter(page, selectors.nodeNeuronOne)).x + 14, (await getLocatorCenter(page, selectors.nodeNeuronOne)).y + 10);

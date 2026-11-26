@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { summarizeMatrixDocument, type MatrixAgentDocument, type WorldRegistry } from '../../domain/brain';
 import type { SimulationLifecycleState } from '../../engine/SimulationEngine';
 import type { RuntimeInstallReceipt } from '../SimulationCanvas';
-import type { AgentRuntimeActivitySnapshot, AgentRuntimeStatus } from '../../types/agentRuntime';
+import type { AgentRuntimeStatus } from '../../types/agentRuntime';
 import type { SimulationState } from '../../types/simulation';
 
 const INITIAL_STATS: SimulationState['stats'] = {
@@ -59,10 +59,6 @@ export const useSimulationRuntimeCoordinator = ({
       agentId: initialAgentDocument.metadata.id,
       requestKey: createRuntimeInstallRequestKey(initialAgentDocument),
     }));
-  const [agentRuntimeActivity, setAgentRuntimeActivity] =
-    useState<AgentRuntimeActivitySnapshot>({
-      activeNodeIds: [],
-    });
   const requestedLifecycleStateRef = useRef<SimulationLifecycleState>('idle');
 
   const currentRuntimeInstallRequestKey = useMemo(
@@ -100,7 +96,6 @@ export const useSimulationRuntimeCoordinator = ({
 
   const resetRuntimeForBrainSwitch = useCallback(() => {
     setStats(INITIAL_STATS);
-    setAgentRuntimeActivity({ activeNodeIds: [] });
     setLifecycleRequest('idle');
     setResetToken((current) => current + 1);
   }, [setLifecycleRequest]);
@@ -126,13 +121,6 @@ export const useSimulationRuntimeCoordinator = ({
     );
   }, []);
 
-  const handleAgentRuntimeActivityChange = useCallback(
-    (nextSnapshot: AgentRuntimeActivitySnapshot) => {
-      setAgentRuntimeActivity(nextSnapshot);
-    },
-    []
-  );
-
   return {
     runState,
     requestedLifecycleState,
@@ -141,7 +129,6 @@ export const useSimulationRuntimeCoordinator = ({
     runtimeInstallRequest,
     agentRuntimeStatus,
     lastAppliedRuntimeInstallReceipt,
-    agentRuntimeActivity,
     hasPendingRuntimeInstall,
     setRuntimeInstallRequest,
     handleStartPause,
@@ -151,6 +138,5 @@ export const useSimulationRuntimeCoordinator = ({
     handleLifecycleChange,
     handleAgentRuntimeStatusChange,
     handleAgentRuntimeInstallApplied,
-    handleAgentRuntimeActivityChange,
   };
 };

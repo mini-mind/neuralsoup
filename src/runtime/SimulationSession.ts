@@ -12,7 +12,7 @@ import {
   type WorldRegistry,
 } from '../domain/brain';
 import type { Agent, SimulationState, World } from '../types/simulation';
-import type { AgentRuntimeActivitySnapshot, AgentRuntimeStatus } from '../types/agentRuntime';
+import type { AgentRuntimeStatus } from '../types/agentRuntime';
 import {
   type SimulationControlMode,
   type WorldConfig,
@@ -223,17 +223,6 @@ export class SimulationSession {
 
   public getAgentRuntimeStatus(): AgentRuntimeStatus {
     return this.agentRuntimeStatus;
-  }
-
-  public getAgentRuntimeActivitySnapshot(): AgentRuntimeActivitySnapshot {
-    const mainAgent = this.findMainAgent();
-    if (!mainAgent) {
-      return { activeNodeIds: [] };
-    }
-
-    return {
-      activeNodeIds: this.agentController.getActiveLeafNodeIds(mainAgent.id),
-    };
   }
 
   public getRuntimeConfigSnapshot(): SimulationSessionRuntimeConfigSnapshot {

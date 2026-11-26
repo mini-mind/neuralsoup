@@ -14,7 +14,7 @@ import { CollisionDetector } from './CollisionDetector';
 import { SimulationSession } from '../runtime/SimulationSession';
 import { type SimulationControlMode } from '../domain/world';
 import type { MatrixAgentDocument } from '../domain/brain';
-import type { AgentRuntimeActivitySnapshot, AgentRuntimeStatus } from '../types/agentRuntime';
+import type { AgentRuntimeStatus } from '../types/agentRuntime';
 import type { HostRuntimeProfile } from '../host';
 
 export type SimulationLifecycleState = 'idle' | 'running' | 'paused';
@@ -50,7 +50,6 @@ export class SimulationEngine {
   public onStatsUpdate?: (stats: SimulationState['stats']) => void;
   public onLifecycleChange?: (state: SimulationLifecycleState) => void;
   public onAgentRuntimeStatusChange?: (status: AgentRuntimeStatus) => void;
-  public onAgentRuntimeActivityChange?: (snapshot: AgentRuntimeActivitySnapshot) => void;
 
   constructor(
     app: PIXI.Application,
@@ -93,7 +92,6 @@ export class SimulationEngine {
   public setAgentDocument(agent: MatrixAgentDocument): AgentRuntimeStatus {
     const status = this.session.setAgentDocument(agent);
     this.emitAgentRuntimeStatus(status);
-    this.emitAgentRuntimeActivity(this.getAgentRuntimeActivitySnapshot());
     return status;
   }
 
@@ -128,7 +126,6 @@ export class SimulationEngine {
   }): void {
     this.session.updateAgentParameters(params);
     this.emitAgentRuntimeStatus(this.getAgentRuntimeStatus());
-    this.emitAgentRuntimeActivity(this.getAgentRuntimeActivitySnapshot());
     // 立即重新渲染世界，确保即使在暂停状态下也能看到变化
     this.renderWorld();
   }
@@ -153,10 +150,6 @@ export class SimulationEngine {
     return this.session.getAgentRuntimeStatus();
   }
 
-  public getAgentRuntimeActivitySnapshot(): AgentRuntimeActivitySnapshot {
-    return this.session.getAgentRuntimeActivitySnapshot();
-  }
-
   /**
    * 初始化仿真系统
    */
@@ -165,7 +158,6 @@ export class SimulationEngine {
     this.renderer.setWorldDimensions(this.worldManager.width, this.worldManager.height);
     this.session.initialize();
     this.emitAgentRuntimeStatus(this.getAgentRuntimeStatus());
-    this.emitAgentRuntimeActivity(this.getAgentRuntimeActivitySnapshot());
     this.setCameraTarget(this.mainAgentId);
     
     this.renderWorld();
@@ -231,7 +223,6 @@ export class SimulationEngine {
     this.setControlMode(this.currentControlMode);
     this.setCameraTarget(this.mainAgentId);
     this.emitAgentRuntimeStatus(this.getAgentRuntimeStatus());
-    this.emitAgentRuntimeActivity(this.getAgentRuntimeActivitySnapshot());
     this.renderWorld();
   }
 
@@ -259,7 +250,6 @@ export class SimulationEngine {
         ...stats,
         fps: this.fps
       });
-      this.emitAgentRuntimeActivity(this.getAgentRuntimeActivitySnapshot());
     } else if (this.isPaused) {
       this.lastTime = currentTime;
     }
@@ -290,7 +280,6 @@ export class SimulationEngine {
     this.currentControlMode = newMode;
     this.session.setControlMode(newMode);
     this.emitAgentRuntimeStatus(this.getAgentRuntimeStatus());
-    this.emitAgentRuntimeActivity(this.getAgentRuntimeActivitySnapshot());
   }
 
   public getLifecycleState(): SimulationLifecycleState {
@@ -303,10 +292,6 @@ export class SimulationEngine {
 
   private emitAgentRuntimeStatus(status: AgentRuntimeStatus): void {
     this.onAgentRuntimeStatusChange?.(status);
-  }
-
-  private emitAgentRuntimeActivity(snapshot: AgentRuntimeActivitySnapshot): void {
-    this.onAgentRuntimeActivityChange?.(snapshot);
   }
 
   private emitLifecycleChange(): void {

@@ -334,6 +334,44 @@ test('Brain Library record creation rejects non-canonical layout fields instead 
   );
 });
 
+test('Brain Library canonical layout accepts cluster view metadata and rejects invalid kinds', () => {
+  const document = createCanonicalDocument(1, 'Cluster Layout Payload');
+  const withCluster = {
+    ...document,
+    layout: {
+      nodes: {
+        ...(document.layout?.nodes ?? {}),
+        'cluster-e1': { position: { x: 40, y: 60 }, cluster: { kind: 'E' as const } },
+      },
+    },
+  };
+
+  assert.equal(isValidBrainLibraryAgentPayload(withCluster, WORLD_REGISTRY), true);
+  assert.doesNotThrow(() => {
+    createBrainLibraryItemFromAgent('Cluster Layout Brain', withCluster, WORLD_REGISTRY);
+  });
+
+  const badKind = {
+    ...document,
+    layout: {
+      nodes: {
+        'cluster-e1': { cluster: { kind: 'excitatory' } },
+      },
+    },
+  };
+  assert.equal(isValidBrainLibraryAgentPayload(badKind, WORLD_REGISTRY), false);
+
+  const leakedField = {
+    ...document,
+    layout: {
+      nodes: {
+        'cluster-e1': { cluster: { kind: 'E', jitter: 0.2 } },
+      },
+    },
+  };
+  assert.equal(isValidBrainLibraryAgentPayload(leakedField, WORLD_REGISTRY), false);
+});
+
 test('Brain Library canonical record storage rejects leaked non-canonical document fields on load', () => {
   const storage = installMemoryLocalStorage();
   const document = createCanonicalDocument(2, 'Canonical Legacy Leak');

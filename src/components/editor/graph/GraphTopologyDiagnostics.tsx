@@ -1,5 +1,5 @@
 import type { MatrixAgentSummary } from '../../../domain/brain';
-import type { AgentDraftStatus, AgentRuntimeActivitySnapshot, AgentRuntimeStatus } from '../../../types/agentRuntime';
+import type { AgentDraftStatus, AgentRuntimeStatus } from '../../../types/agentRuntime';
 import type { GraphCanvasViewport } from '../../hooks/useSNNTopologyState';
 
 interface GraphTopologyDiagnosticsProps {
@@ -8,7 +8,6 @@ interface GraphTopologyDiagnosticsProps {
   canonicalSummary: MatrixAgentSummary;
   canonicalValidationCount: number;
   runtimeStatus: AgentRuntimeStatus;
-  runtimeActivity: AgentRuntimeActivitySnapshot;
   nodeCount: number;
   connectionCount: number;
   selectedCount: number;
@@ -27,7 +26,6 @@ const GraphTopologyDiagnostics: React.FC<GraphTopologyDiagnosticsProps> = ({
   canonicalSummary,
   canonicalValidationCount,
   runtimeStatus,
-  runtimeActivity,
   nodeCount,
   connectionCount,
   selectedCount,
@@ -64,8 +62,6 @@ const GraphTopologyDiagnostics: React.FC<GraphTopologyDiagnosticsProps> = ({
         <span data-testid="topology-runtime-neuron-count">{runtimeStatus.appliedSummary.neuronCount}</span>
         <span data-testid="topology-runtime-connection-count">{runtimeStatus.appliedSummary.connectionCount}</span>
         <span data-testid="topology-runtime-message">{runtimeMessage}</span>
-        <span data-testid="topology-runtime-active-node-count">{runtimeActivity.activeNodeIds.length}</span>
-        <span data-testid="topology-runtime-active-node-ids">{runtimeActivity.activeNodeIds.join('|')}</span>
       </div>
 
       <div className="topology-meta-hidden" data-testid="topology-state-summary" aria-hidden="true">

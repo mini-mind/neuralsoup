@@ -71,9 +71,20 @@ export interface MatrixGroup {
   children: MatrixGroupChildRef[];
 }
 
+/**
+ * 簇（cluster）是纯视图层概念：一组已物化为普通神经元的分组 + E/I 展示标识。
+ * 簇不改变矩阵语义，Python 引擎可完全忽略 layout；E/I 只决定画布徽标与建链时的默认权重符号。
+ */
+export type NeuronClusterKind = 'E' | 'I';
+
+export interface CanvasLayoutClusterState {
+  kind: NeuronClusterKind;
+}
+
 export interface CanvasLayoutNodeState {
   position?: Position;
   collapsed?: boolean;
+  cluster?: CanvasLayoutClusterState;
 }
 
 export interface CanvasLayout {
@@ -155,7 +166,13 @@ export const cloneMatrixAgentDocument = (document: MatrixAgentDocument): MatrixA
   layout: document.layout
     ? {
         nodes: Object.fromEntries(
-          Object.entries(document.layout.nodes).map(([nodeId, state]) => [nodeId, { ...state }])
+          Object.entries(document.layout.nodes).map(([nodeId, state]) => [
+            nodeId,
+            {
+              ...state,
+              cluster: state.cluster ? { ...state.cluster } : undefined,
+            },
+          ])
         ),
       }
     : undefined,

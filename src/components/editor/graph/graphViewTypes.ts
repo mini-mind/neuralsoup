@@ -34,6 +34,8 @@ export interface GraphViewNode {
   expansionOffsetY: number;
   runtimeInstalled: boolean;
   runtimeInstalledLeafCount: number;
+  /** 簇视图标识：来自布局元数据的 E/I 兴奋-抑制标记；非簇分组为 null。 */
+  clusterKind: 'E' | 'I' | null;
 }
 
 export interface GraphViewLink {
@@ -70,7 +72,6 @@ export interface GraphViewModel<Node, Container> {
   nodes: GraphViewNode[];
   viewNodeByViewId: Map<string, GraphViewNode>;
   links: GraphViewLink[];
-  activeViewNodeIds: Set<string>;
 }
 
 export type NodePositionDraftMap = Record<string, Position>;

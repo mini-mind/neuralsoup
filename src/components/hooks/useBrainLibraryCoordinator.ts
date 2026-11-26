@@ -87,38 +87,44 @@ export const useBrainLibraryCoordinator = ({
     );
   }, [hasUnsavedDraftChanges]);
 
-  const handleCreateBrainFromCurrent = useCallback(
-    (name: string) => {
-      const nextBrain = createBrainLibraryItemFromAgent(
-        name,
-        currentDraftAgentRef.current,
-        worldRegistry
-      );
+  /** 从任意文档（如神经系统模板物化产物）创建 brain、入库并激活；不动弹窗状态。 */
+  const handleAdoptExternalBrain = useCallback(
+    (name: string, document: MatrixAgentDocument) => {
+      const nextBrain = createBrainLibraryItemFromAgent(name, document, worldRegistry);
       setBrainLibrary((currentLibrary) => [...currentLibrary, nextBrain]);
-      setIsBrainLibraryOpen(true);
       setActiveBrainId(nextBrain.agent.metadata.id);
       syncAgentParametersFromBrain(nextBrain.agent);
       onAdoptCreatedBrain(nextBrain);
+      return nextBrain;
     },
-    [currentDraftAgentRef, onAdoptCreatedBrain, syncAgentParametersFromBrain, worldRegistry]
+    [onAdoptCreatedBrain, syncAgentParametersFromBrain, worldRegistry]
+  );
+
+  const handleCreateBrainFromCurrent = useCallback(
+    (name: string) => {
+      handleAdoptExternalBrain(name, currentDraftAgentRef.current);
+      setIsBrainLibraryOpen(true);
+    },
+    [currentDraftAgentRef, handleAdoptExternalBrain]
   );
 
   const handleSelectBrain = useCallback(
-    (brainId: string) => {
+    (brainId: string): boolean => {
       if (!confirmUnsavedBrainReplacement()) {
-        return;
+        return false;
       }
 
       const selectedBrain = brainLibrary.find(
         (brain) => brain.agent.metadata.id === brainId
       );
       if (!selectedBrain) {
-        return;
+        return false;
       }
 
       setActiveBrainId(selectedBrain.agent.metadata.id);
       syncAgentParametersFromBrain(selectedBrain.agent);
       onActivateBrain(selectedBrain);
+      return true;
     },
     [brainLibrary, confirmUnsavedBrainReplacement, onActivateBrain, syncAgentParametersFromBrain]
   );
@@ -246,6 +252,7 @@ export const useBrainLibraryCoordinator = ({
     brainLibraryStatusMessage,
     openBrainLibrary: () => setIsBrainLibraryOpen(true),
     closeBrainLibrary: () => setIsBrainLibraryOpen(false),
+    handleAdoptExternalBrain,
     handleCreateBrainFromCurrent,
     handleSelectBrain,
     handleImportBrain,

@@ -1,7 +1,10 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import SimulationCanvas from './components/SimulationCanvas';
+import ProjectLauncher from './components/ProjectLauncher';
 import type { MatrixAgentDocument } from './domain/brain';
 import { VISION_ACTION_HOST_PROFILE } from './host';
+import { findAgentTemplateById } from './host/agentTemplates';
+import { findWorldEnvironmentById } from './domain/world';
 import type { SimulationControlMode } from './domain/world';
 import BrainLibraryModal from './components/editor/BrainLibraryModal';
 import EditorToolbar from './components/editor/EditorToolbar';
@@ -21,6 +24,7 @@ import { useBrainLibraryCoordinator } from './components/hooks/useBrainLibraryCo
 import { useGlobalRuntimeHotkeys } from './components/hooks/useGlobalRuntimeHotkeys';
 import { useGraphNavigationCoordinator } from './components/hooks/useGraphNavigationCoordinator';
 import { useAgentWorkspaceCoordinator } from './components/hooks/useAgentWorkspaceCoordinator';
+import { useProjectRegistryCoordinator } from './components/hooks/useProjectRegistryCoordinator';
 import { useSimulationRuntimeCoordinator } from './components/hooks/useSimulationRuntimeCoordinator';
 import { useSplitLayoutController } from './components/hooks/useSplitLayoutController';
 import './App.css';
@@ -31,7 +35,6 @@ declare global {
       injectValidDraftOnly: () => void;
       injectInvalidGraphDraft: () => void;
       injectInvalidStructureDraft: () => void;
-      getRuntimeActiveNodeIds: () => string[];
       getGraphPathIds: () => string[];
       getActiveAgentId: () => string;
       getActiveBrainId: () => string | null;
@@ -118,7 +121,6 @@ const App: React.FC = () => {
     runtimeInstallRequest,
     agentRuntimeStatus,
     lastAppliedRuntimeInstallReceipt,
-    agentRuntimeActivity,
     hasPendingRuntimeInstall,
     setRuntimeInstallRequest,
     handleStartPause,
@@ -128,7 +130,6 @@ const App: React.FC = () => {
     handleLifecycleChange,
     handleAgentRuntimeStatusChange,
     handleAgentRuntimeInstallApplied,
-    handleAgentRuntimeActivityChange,
   } = useSimulationRuntimeCoordinator({
     initialAgentDocument,
     worldRegistry,
@@ -149,6 +150,7 @@ const App: React.FC = () => {
     brainLibraryStatusMessage,
     openBrainLibrary,
     closeBrainLibrary,
+    handleAdoptExternalBrain,
     handleCreateBrainFromCurrent,
     handleSelectBrain,
     handleImportBrain,
@@ -203,6 +205,24 @@ const App: React.FC = () => {
       resetRuntimeForBrainSwitch();
     },
   });
+  const existingBrainIds = useMemo(
+    () => new Set(brainLibrary.map((brain) => brain.agent.metadata.id)),
+    [brainLibrary]
+  );
+  const {
+    projects,
+    activeProject,
+    activeProjectId,
+    statusMessage: projectStatusMessage,
+    handleCreateProject,
+    handleSelectProject,
+    handleDeleteProject,
+    handleExitToLauncher,
+  } = useProjectRegistryCoordinator({
+    existingBrainIds,
+    adoptBrainFromDocument: (name, document) => handleAdoptExternalBrain(name, document),
+    activateBrainById: (brainId) => handleSelectBrain(brainId),
+  });
 
   useEffect(() => {
     runtimeInstallRequestHandlerRef.current = setRuntimeInstallRequest;
@@ -222,9 +242,46 @@ const App: React.FC = () => {
   }, [persistActiveBrainAgent]);
 
   useGlobalRuntimeHotkeys({
-    enabled: !isBrainLibraryOpen,
+    enabled: activeProjectId !== null && !isBrainLibraryOpen,
     onToggleRunPause: handleStartPause,
   });
+
+  // E2E 播种在 main.tsx 渲染前同步完成（见 host/e2eStartupSeed.ts），
+  // 避免 effect 异步落盘与测试改写 localStorage 的时机竞争。
+
+  const hasUnsavedWorkspaceEdits = hasUnsavedWorkspaceChanges || hasPendingRuntimeInstall;
+  const confirmLauncherProjectSwitch = (): boolean =>
+    !hasUnsavedWorkspaceEdits ||
+    window.confirm('当前 Brain 存在尚未保存或未安装的草稿改动。切换项目会丢失这些编辑内容，是否继续？');
+
+  const handleLauncherCreateProject = (options: {
+    name: string;
+    worldEnvironmentId: string;
+    agentTemplateId: string;
+  }) => {
+    if (!confirmLauncherProjectSwitch()) {
+      return;
+    }
+    const template = findAgentTemplateById(options.agentTemplateId);
+    if (!template) {
+      return;
+    }
+    handleCreateProject({
+      ...options,
+      templateDocument: template.createDocument(36, options.name || '未命名项目'),
+    });
+  };
+
+  const handleLauncherSelectProject = (project: Parameters<typeof handleSelectProject>[0]) => {
+    if (!confirmLauncherProjectSwitch()) {
+      return;
+    }
+    handleSelectProject(project);
+  };
+
+  const activeWorldEnvironment = activeProject
+    ? findWorldEnvironmentById(activeProject.worldEnvironmentId)
+    : null;
 
   const formatNumber = (num: number): string => {
     return num.toLocaleString();
@@ -295,7 +352,6 @@ const App: React.FC = () => {
           GRAPH_DRAFT_ONLY_CHANGE
         );
       },
-      getRuntimeActiveNodeIds: () => [...agentRuntimeActivity.activeNodeIds],
       getGraphPathIds: () => mirroredGraphPath.map((item) => item.id),
       getActiveAgentId: () => currentAgentDocumentRef.current.metadata.id,
       getActiveBrainId: () => activeBrainId,
@@ -305,7 +361,20 @@ const App: React.FC = () => {
     return () => {
       delete window.__NEURALSOUP_TEST_API__;
     };
-  }, [activeBrainId, agentRuntimeActivity.activeNodeIds, currentAgentDocumentRef, draftAgentDocumentRef, handleAgentChange, isE2ETestMode, mirroredGraphPath]);
+  }, [activeBrainId, currentAgentDocumentRef, draftAgentDocumentRef, handleAgentChange, isE2ETestMode, mirroredGraphPath]);
+
+  if (activeProjectId === null) {
+    return (
+      <ProjectLauncher
+        projects={projects}
+        statusMessage={projectStatusMessage}
+        activeProjectId={activeProjectId}
+        onSelectProject={handleLauncherSelectProject}
+        onCreateProject={handleLauncherCreateProject}
+        onDeleteProject={handleDeleteProject}
+      />
+    );
+  }
 
   return (
     <div
@@ -328,11 +397,12 @@ const App: React.FC = () => {
           agentParameters={agentParameters}
           requestedLifecycleState={requestedLifecycleState}
           resetToken={resetToken}
+          worldWidth={activeWorldEnvironment?.worldSize.width}
+          worldHeight={activeWorldEnvironment?.worldSize.height}
           onStatsUpdate={handleStatsUpdate}
           onLifecycleChange={handleLifecycleChange}
           onAgentParametersChange={handleAgentParametersChange}
           onAgentRuntimeStatusChange={handleAgentRuntimeStatusChange}
-          onAgentRuntimeActivityChange={handleAgentRuntimeActivityChange}
           onAgentRuntimeInstallApplied={handleAgentRuntimeInstallApplied}
         />
         <div className="game-stats-overlay">
@@ -363,11 +433,13 @@ const App: React.FC = () => {
           editorTab={editorTab}
           mirroredGraphPath={mirroredGraphPath}
           runState={runState}
+          projectLabel={activeProject?.name ?? null}
           onBrainLibraryOpen={openBrainLibrary}
           onEditorTabChange={setEditorTab}
           onBridgeNavigateToPathId={bridgeNavigateToPathId}
           onStartPause={handleStartPause}
           onReset={handleReset}
+          onExitToLauncher={handleExitToLauncher}
         />
 
         <div className="diagnostic-strip diagnostic-strip-hidden" data-testid="app-diagnostics" aria-hidden="true">
@@ -399,7 +471,6 @@ const App: React.FC = () => {
             worldRegistry={worldRegistry}
             runtimeStatus={agentRuntimeStatus}
             draftStatus={agentDraftStatus}
-            runtimeActivity={agentRuntimeActivity}
             onDocumentChange={handleAgentChange}
             onMirroredGraphPathSync={syncMirroredGraphPath}
             onBridgePathNavigatorRegister={registerBridgePathNavigator}

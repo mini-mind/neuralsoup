@@ -5,7 +5,7 @@ import { SimulationEngine, type SimulationLifecycleState } from '../engine/Simul
 import type { HostRuntimeProfile } from '../host';
 import type { SimulationControlMode } from '../domain/world';
 import type { SimulationState } from '../types/simulation';
-import type { AgentRuntimeActivitySnapshot, AgentRuntimeStatus } from '../types/agentRuntime';
+import type { AgentRuntimeStatus } from '../types/agentRuntime';
 import type { AgentParameters } from './editor/types';
 
 export interface RuntimeInstallReceipt {
@@ -18,7 +18,6 @@ interface SimulationCanvasProps {
   onLifecycleChange: (state: SimulationLifecycleState) => void;
   onAgentParametersChange: (params: AgentParameters) => void;
   onAgentRuntimeStatusChange: (status: AgentRuntimeStatus) => void;
-  onAgentRuntimeActivityChange: (snapshot: AgentRuntimeActivitySnapshot) => void;
   onAgentRuntimeInstallApplied?: (receipt: RuntimeInstallReceipt, status: AgentRuntimeStatus) => void;
   controlMode: Extract<SimulationControlMode, 'keyboard' | 'snn'>;
   runtimeInstallRequest: MatrixAgentDocument;
@@ -28,6 +27,8 @@ interface SimulationCanvasProps {
   width: number;
   height: number;
   hostProfile: HostRuntimeProfile;
+  worldWidth?: number;
+  worldHeight?: number;
 }
 
 const KEYBOARD_CONTROL_KEYS = ['w', 'a', 'd', 'arrowup', 'arrowleft', 'arrowright'] as const;
@@ -59,7 +60,6 @@ const SimulationCanvas: React.FC<SimulationCanvasProps> = ({
   onLifecycleChange,
   onAgentParametersChange,
   onAgentRuntimeStatusChange,
-  onAgentRuntimeActivityChange,
   onAgentRuntimeInstallApplied,
   controlMode,
   runtimeInstallRequest,
@@ -68,7 +68,9 @@ const SimulationCanvas: React.FC<SimulationCanvasProps> = ({
   resetToken,
   width,
   height,
-  hostProfile
+  hostProfile,
+  worldWidth = 3000,
+  worldHeight = 3000
 }) => {
   const canvasRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<SimulationEngine | null>(null);
@@ -82,12 +84,14 @@ const SimulationCanvas: React.FC<SimulationCanvasProps> = ({
   const applyRuntimeInstallRequest = useCallback(
     (engine: SimulationEngine, document: MatrixAgentDocument) => {
       const status = engine.setAgentDocument(document);
+      // 安装结果必须同时回传 status（否则引擎重挂载/参数不变的安装会让状态层停留在旧摘要）。
+      onAgentRuntimeStatusChange(status);
       if (status.state === 'applied') {
         onAgentRuntimeInstallApplied?.(createRuntimeInstallReceipt(document), status);
       }
       return status;
     },
-    [onAgentRuntimeInstallApplied]
+    [onAgentRuntimeInstallApplied, onAgentRuntimeStatusChange]
   );
 
   useEffect(() => {
@@ -161,22 +165,21 @@ const SimulationCanvas: React.FC<SimulationCanvasProps> = ({
         appendedView = newApp.view as HTMLCanvasElement;
         container.appendChild(appendedView);
 
-        const fixedWorldWidth = 3000;
-        const fixedWorldHeight = 3000;
-        newEngine = new SimulationEngine(newApp, hostProfile, fixedWorldWidth, fixedWorldHeight);
+        newEngine = new SimulationEngine(newApp, hostProfile, worldWidth, worldHeight);
         newEngine.onStatsUpdate = onStatsUpdate;
         newEngine.onLifecycleChange = onLifecycleChange;
         newEngine.onAgentRuntimeStatusChange = onAgentRuntimeStatusChange;
-        newEngine.onAgentRuntimeActivityChange = onAgentRuntimeActivityChange;
         newEngine.initialize();
 
         appRef.current = newApp;
         engineRef.current = newEngine;
+        // 新引擎实例必须重装当前安装请求：StrictMode 双挂载下第一遍的安装
+        // 随引擎销毁，若沿用请求键去重会让第二个实例永远跑构造器默认程序。
+        lastAppliedRuntimeRequestKeyRef.current = null;
         setIsEngineReady(true);
         setEngineInstanceId((prev) => prev + 1);
         onAgentParametersChange(newEngine.getAgentParameters());
         onAgentRuntimeStatusChange(newEngine.getAgentRuntimeStatus());
-        onAgentRuntimeActivityChange(newEngine.getAgentRuntimeActivitySnapshot());
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown Pixi renderer error';
         console.error('Failed to initialize simulation canvas:', error);
@@ -200,7 +203,7 @@ const SimulationCanvas: React.FC<SimulationCanvasProps> = ({
         });
       }
     };
-  }, [hostProfile, onAgentParametersChange, onAgentRuntimeActivityChange, onAgentRuntimeStatusChange, onLifecycleChange, onStatsUpdate]);
+  }, [hostProfile, onAgentParametersChange, onAgentRuntimeStatusChange, onLifecycleChange, onStatsUpdate, worldHeight, worldWidth]);
 
   useEffect(() => {
     if (!appRef.current) {
@@ -234,15 +237,6 @@ const SimulationCanvas: React.FC<SimulationCanvasProps> = ({
 
     engineRef.current.onAgentRuntimeStatusChange = onAgentRuntimeStatusChange;
   }, [onAgentRuntimeStatusChange]);
-
-  useEffect(() => {
-    if (!engineRef.current) {
-      return;
-    }
-
-    engineRef.current.onAgentRuntimeActivityChange = onAgentRuntimeActivityChange;
-    onAgentRuntimeActivityChange(engineRef.current.getAgentRuntimeActivitySnapshot());
-  }, [onAgentRuntimeActivityChange]);
 
   useEffect(() => {
     const engine = engineRef.current;

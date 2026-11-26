@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import type { MatrixAgentDocument, MatrixAgentSummary } from '../../../domain/brain';
-import type { AgentDraftStatus, AgentRuntimeActivitySnapshot, AgentRuntimeStatus } from '../../../types/agentRuntime';
+import type { AgentDraftStatus, AgentRuntimeStatus } from '../../../types/agentRuntime';
 import type { GraphCanvasViewport } from '../../hooks/useSNNTopologyState';
 
 interface UseGraphTopologyDiagnosticsModelOptions {
@@ -9,7 +9,6 @@ interface UseGraphTopologyDiagnosticsModelOptions {
   installedSummary: MatrixAgentSummary;
   runtimeStatus: AgentRuntimeStatus;
   draftStatus: AgentDraftStatus;
-  runtimeActivity: AgentRuntimeActivitySnapshot;
   nodeCount: number;
   connectionCount: number;
   selectedCount: number;
@@ -28,7 +27,6 @@ export const useGraphTopologyDiagnosticsModel = ({
   installedSummary: _installedSummary,
   runtimeStatus,
   draftStatus,
-  runtimeActivity,
   nodeCount,
   connectionCount,
   selectedCount,
@@ -51,7 +49,6 @@ export const useGraphTopologyDiagnosticsModel = ({
     canonicalValidationCount,
     draftStatus,
     runtimeStatus,
-    runtimeActivity,
     nodeCount,
     connectionCount,
     selectedCount,

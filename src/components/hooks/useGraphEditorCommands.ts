@@ -4,10 +4,13 @@ import type {
   MatrixAgentDocument,
   MatrixGroup,
   MatrixNeuronSpec,
+  NeuronClusterKind,
 } from '../../domain/brain';
 import {
   appendMatrixNode,
+  appendNeuronCluster,
   collectMatrixDocumentIssues,
+  connectNeuronClustersFully,
   removeMatrixNodes,
   withChemEntry,
   withGapPair,
@@ -56,6 +59,9 @@ const DEFAULT_NEURON_PARAMS = {
 } as const;
 /** 新连线默认权重，与旧连接 override 默认一致。 */
 const DEFAULT_LINK_WEIGHT = 0.8;
+/** 组间（簇间）拖线全连接的默认权重：E 源兴奋、I 源抑制。 */
+const DEFAULT_CLUSTER_LINK_WEIGHT_E = 0.75;
+const DEFAULT_CLUSTER_LINK_WEIGHT_I = -0.4;
 const DEFAULT_OUTPUT_DECAY_PER_SECOND = 4;
 const uniqueIds = (ids: string[]) => Array.from(new Set(ids));
 
@@ -376,12 +382,49 @@ export const useGraphEditorCommands = ({
         return;
       }
 
+      // 组间（簇间）拖线：目标与全部源都是可连分组时，物化为成员闭包全连接。
+      const uniqueSourceNodeIds = uniqueIds(sourceNodeIds);
+      if (targetViewNode.kind === 'neuron-group' && targetViewNode.connectableTarget) {
+        const sourceGroupNodes = uniqueSourceNodeIds
+          .map((sourceNodeId) => viewNodeByViewId.get(sourceNodeId))
+          .filter((sourceViewNode): sourceViewNode is GraphViewNode =>
+            Boolean(
+              sourceViewNode &&
+              sourceViewNode.kind === 'neuron-group' &&
+              sourceViewNode.connectableSource &&
+              sourceViewNode.refNodeId !== targetViewNode.refNodeId
+            )
+          );
+        if (sourceGroupNodes.length !== uniqueSourceNodeIds.length) {
+          return;
+        }
+
+        commitDocumentChange((current) => {
+          let next = current;
+          for (const sourceViewNode of sourceGroupNodes) {
+            const result = connectNeuronClustersFully(next, {
+              sourceGroupId: sourceViewNode.refNodeId,
+              targetGroupId: targetViewNode.refNodeId,
+              weight:
+                sourceViewNode.clusterKind === 'I'
+                  ? DEFAULT_CLUSTER_LINK_WEIGHT_I
+                  : DEFAULT_CLUSTER_LINK_WEIGHT_E,
+            });
+            if (!result.ok) {
+              return next === current ? current : next;
+            }
+            next = result.document;
+          }
+          return next;
+        }, GRAPH_SEMANTIC_CHANGE);
+        return;
+      }
+
       const targetNode = indexes.nodeById.get(targetViewNode.refNodeId);
       if (!isDocumentLeafNodeRecord(targetNode)) {
         return;
       }
 
-      const uniqueSourceNodeIds = uniqueIds(sourceNodeIds);
       const resolvedLinkIds: string[] = [];
       const pendingLinks: Array<{ sourceId: string; targetId: string }> = [];
 
@@ -761,6 +804,58 @@ export const useGraphEditorCommands = ({
     [currentChildren, currentContainerKind, currentScope, graphStructureEditable, navigationPath, sessionEffects.scheduleFocusNode, setDocument]
   );
 
+  /** 右键画布新建神经元簇：领域物化 count 个按分布采样的神经元 + 分组 + 局部网格布局。 */
+  const appendNeuronClusterAt = useCallback(
+    (
+      kind: NeuronClusterKind,
+      x: number,
+      y: number,
+      options: { count: number; jitter: number; label?: string }
+    ) => {
+      if (!isBrainCanvasEditableScope(currentContainerKind) || !graphStructureEditable) {
+        return null;
+      }
+
+      const siblingIndex = currentChildren.filter((child) => child.kind === 'neuron-group').length + 1;
+      const storedPosition = toStoredPosition({ x, y }, currentScope);
+      let createdGroupId: string | null = null;
+
+      setDocument((current) => {
+        if (!isCurrentDocumentStructurallyEditable(current)) {
+          return current;
+        }
+
+        const currentGroupId = resolveCurrentDocumentGroupId(current, navigationPath);
+        if (!currentGroupId) {
+          return current;
+        }
+
+        const nextGroupId = `cluster-${getNextNumericId(getAllDocumentNodeIds(current), 'cluster-')}`;
+        const result = appendNeuronCluster(current, {
+          parentGroupId: currentGroupId,
+          clusterGroupId: nextGroupId,
+          label: options.label?.trim() || `${kind === 'E' ? 'E 簇' : 'I 簇'}${siblingIndex}`,
+          distribution: { kind, jitter: options.jitter },
+          count: options.count,
+          position: storedPosition,
+          seed: Math.floor(Math.random() * 0x7fffffff),
+        });
+        if (!result.ok) {
+          return current;
+        }
+
+        createdGroupId = nextGroupId;
+        return result.document;
+      }, GRAPH_SEMANTIC_CHANGE);
+      if (!createdGroupId) {
+        return null;
+      }
+      sessionEffects.scheduleFocusNode(createdGroupId);
+      return createdGroupId;
+    },
+    [currentChildren, currentContainerKind, currentScope, graphStructureEditable, navigationPath, sessionEffects.scheduleFocusNode, setDocument]
+  );
+
   const createNeuronAndConnectAt = useCallback(
     (sourceNodeIds: string[], x: number, y: number) => {
       if (!isBrainCanvasEditableScope(currentContainerKind) || !graphStructureEditable) {
@@ -798,6 +893,7 @@ export const useGraphEditorCommands = ({
         expansionOffsetY: 0,
         runtimeInstalled: true,
         runtimeInstalledLeafCount: 1,
+        clusterKind: null,
       };
 
       const uniqueSourceNodeIds = uniqueIds(sourceNodeIds);
@@ -1308,6 +1404,7 @@ export const useGraphEditorCommands = ({
     removeSelected,
     addNeuronAt,
     addNeuronGroupAt,
+    appendNeuronClusterAt,
     addInputSignalAt,
     addOutputSignalAt,
     createNeuronAndConnectAt,
